@@ -1,8 +1,8 @@
-1.12.0:
+1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses
-* Codebase: The fist version developed with AI
+* Codebase: The first version developed with AI
 * Lib/Script: Fixed delSig() (used by OP_CHECKSIG/OP_CHECKMULTISIG's FindAndDelete) using CompactSize/VarInt encoding instead of a script push-opcode encoding to rebuild the signature-push template, causing it to fail to locate/strip stack items of 76+ bytes from scriptCode (unlike Bitcoin Core)
-* Wallet: new command line switch "p39" to aks for the BIP39 password (for the 12/18/24 words mnemonic)
+* Wallet: new command line switch "p39" to ask for the BIP39 password (for the 12/18/24 words mnemonic)
 * Wallet: Improved the way how BIP39 mnemonic is printed (when -words command line switch used)
 * Wallet: Changed the way/order how different wallet commands are handled
 * Lib/Script: Fixed error in OP_0NOTEQUAL not failing for values longer than 4 bytes (thanks @brunoerg)
