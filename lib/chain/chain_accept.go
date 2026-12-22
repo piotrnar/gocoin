@@ -137,6 +137,48 @@ func (ch *Chain) enforceBIP30(height uint32, hash *btc.Uint256) bool {
 	return true
 }
 
+// getUnspents returns the unspent outputs for all the inputs of the given transactions, in the
+// same order, with nil for the ones that are not in the UTXO db. Most of the time needed to find
+// a record is waiting for the memory, so big blocks are split between parallel tasks.
+func (ch *Chain) getUnspents(txs []*btc.Tx, inputs_cnt int) (res []*btc.TxOut) {
+	const min_inputs_per_task = 128
+	const inputs_at_once = 32
+
+	inps := make([]*btc.TxPrevOut, 0, inputs_cnt)
+	for _, tx := range txs {
+		for j := range tx.TxIn {
+			inps = append(inps, &tx.TxIn[j].Input)
+		}
+	}
+	res = make([]*btc.TxOut, len(inps))
+
+	var next atomic.Int64
+	do_some := func() {
+		for {
+			end := int(next.Add(inputs_at_once))
+			offs := end - inputs_at_once
+			if offs >= len(inps) {
+				return
+			}
+			for i := offs; i < min(end, len(inps)); i++ {
+				res[i] = ch.Unspent.UnspentGet(inps[i])
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	for tasks := min(runtime.GOMAXPROCS(0), len(inps)/min_inputs_per_task); tasks > 1; tasks-- {
+		wg.Add(1)
+		go func() {
+			do_some()
+			wg.Done()
+		}()
+	}
+	do_some() // this goroutine is one of the tasks
+	wg.Wait()
+	return
+}
+
 // commitTxs is ususually the most time consuming process when applying a new block.
 func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscost uint32, e error) {
 	sumblockin := btc.GetBlockReward(changes.Height)
@@ -175,6 +217,9 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 			wg.Wait()
 		}
 	}()
+
+	// The UTXO db does not change until the block is commited, so get all the inputs at once
+	unspents := ch.getUnspents(bl.Txs[1:], bl.TotalInputs)
 
 	for i, tx := range bl.Txs {
 		tx.AllocVerVars()
@@ -226,7 +271,8 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 						return
 					}
 				}
-				tout := ch.Unspent.UnspentGet(inp)
+				tout := unspents[0]
+				unspents = unspents[1:]
 				if tout == nil {
 					t, ok := blUnsp[inp.Hash]
 					if !ok {

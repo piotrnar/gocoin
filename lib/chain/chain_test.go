@@ -2,6 +2,7 @@ package chain
 
 import (
 	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -245,6 +246,47 @@ func TestChainAcceptAndReject(t *testing.T) {
 	}
 	ch.mustAdd(ch.LastBlock(), testBitsLow, testSpend(&first.Hash, vouts(500, testBlockOuts), 1))
 	ch.Close()
+}
+
+// TestChainManyInputs checks blocks with enough inputs to have them looked up in parallel.
+func TestChainManyInputs(t *testing.T) {
+	ch := openTestChain(t, t.TempDir()+"/")
+	first, tip := ch.build()
+
+	// The outputs must match the inputs, no matter how many of them there are
+	var txs []*btc.Tx
+	for from := uint32(0); from < testBlockOuts+100; from += 7 { // the last ones do not exist
+		txs = append(txs, testSpend(&first.Hash, vouts(from, from+7), 1), testSpend(&btc.Uint256{}, vouts(0, 1), 1))
+	}
+	for cnt := 0; cnt <= len(txs); cnt++ {
+		res := ch.getUnspents(txs[:cnt], 0)
+		for _, tx := range txs[:cnt] {
+			for _, in := range tx.TxIn {
+				exp := ch.Unspent.UnspentGet(&in.Input)
+				if (exp == nil) != (res[0] == nil) || exp != nil && !reflect.DeepEqual(exp, res[0]) {
+					t.Fatal(cnt, "txs: wrong output for", in.Input.String(), res[0], exp)
+				}
+				res = res[1:]
+			}
+		}
+		if len(res) != 0 {
+			t.Fatal(cnt, "txs:", len(res), "outputs too many")
+		}
+	}
+
+	big := testSpend(&first.Hash, vouts(0, 900), 900e3)
+	ch.mustReject("Unknown input", tip, big, testSpend(&btc.Uint256{}, vouts(0, 1), 1))
+	ch.mustReject("already spent", tip, big, testSpend(&big.Hash, vouts(0, 1), 1), testSpend(&big.Hash, vouts(0, 1), 2))
+	ch.mustReject("double spend", tip, big, testSpend(&first.Hash, vouts(899, 900), 1))
+	ch.mustReject("VerifyScripts failed", tip, big, testSpend(&first.Hash, vouts(testBlockOuts, testBlockOuts+1), 1))
+
+	child := testSpend(&big.Hash, vouts(0, 1), 1000) // spends an output from the same block
+	tip = ch.mustAdd(tip, testBitsLow, big, child)
+	ch.checkTip("after the big block", tip)
+	if ch.unspent(&first.Hash, 0) || ch.unspent(&first.Hash, 899) || !ch.unspent(&first.Hash, 900) ||
+		ch.unspent(&big.Hash, 0) || !ch.unspent(&child.Hash, 0) {
+		t.Fatal("wrong UTXO set after the big block")
+	}
 }
 
 // coinbaseOf returns the ID of the coinbase transaction of the given block.
