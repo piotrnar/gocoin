@@ -255,6 +255,11 @@ func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 
 	ch.ApplyBlockFlags(bl)
 
+	// Same with the witness data, as we are going to store it and serve it to other peers
+	if er = checkWitness(bl); er != nil {
+		return
+	}
+
 	if !bl.Trusted.Get() {
 		var blockTime uint32
 
@@ -262,10 +267,6 @@ func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 			blockTime = bl.MedianPastTime
 		} else {
 			blockTime = bl.BlockTime()
-		}
-
-		if er = checkWitness(bl); er != nil {
-			return
 		}
 
 		// Check transactions - this is the most time consuming task

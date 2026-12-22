@@ -43,6 +43,7 @@ func fakeB2G(cnt uint32) {
 
 func testPeer() *OneConnection {
 	c := NewConnection(&peersdb.PeerAddr{})
+	c.Node.Services = btc.SERVICE_NETWORK
 	c.Node.Height = 1e6
 	return c
 }
@@ -300,5 +301,127 @@ func TestWronglyMined(t *testing.T) {
 	testPeer().netBlockReceived(&BCmsg{pl: raw})
 	if !DiscardedBlocks[btc.NewSha2Hash(raw[:80]).BIdx()] || len(BlocksToGet) != 0 {
 		t.Fatal("invalid block not discarded")
+	}
+}
+
+// easyHeaders makes cnt headers on top of the genesis block; salt makes them unique.
+func easyHeaders(cnt, salt uint32) (res [][]byte) {
+	parent := common.BlockChain.LastBlock().BlockHash
+	for i := uint32(1); i <= cnt; i++ {
+		raw := make([]byte, 80)
+		raw[0] = 1
+		copy(raw[4:36], parent.Hash[:])
+		binary.LittleEndian.PutUint32(raw[36:40], salt)
+		binary.LittleEndian.PutUint32(raw[68:72], 1300000000+600*i)
+		binary.LittleEndian.PutUint32(raw[72:76], 0x207fffff)
+		for !btc.CheckProofOfWork(btc.NewSha2Hash(raw), 0x207fffff) {
+			raw[76]++
+		}
+		res = append(res, raw)
+		parent = btc.NewSha2Hash(raw)
+	}
+	return
+}
+
+// TestHeaderAfterDiscard checks that after discarding an invalid branch, we fetch the other one.
+func TestHeaderAfterDiscard(t *testing.T) {
+	easyChain(t)
+	bad, good := easyHeaders(5, 1), easyHeaders(4, 2)
+	c := testPeer()
+	for _, h := range append(append([][]byte{}, bad...), good...) {
+		if sta, _ := c.ProcessNewHeader(h); sta != PH_STATUS_NEW {
+			t.Fatal("header not accepted", sta)
+		}
+	}
+	DiscardBlock(BlocksToGet[btc.NewSha2Hash(bad[0]).BIdx()].BlockTreeNode, true)
+	if !LastCommitedHeader.BlockHash.Equal(btc.NewSha2Hash(good[3])) {
+		t.Fatal("LastCommitedHeader not at the end of the other branch, but at", LastCommitedHeader.Height)
+	}
+	if !c.GetBlockData() {
+		t.Fatal("no blocks requested")
+	}
+}
+
+// TestTrustedAfterHeaders checks that the blocks below the last trusted one get trusted,
+// even though their headers were received first. Their witness still must be verified.
+func TestTrustedAfterHeaders(t *testing.T) {
+	easyChain(t)
+	common.BlockChain.Consensus.Enforce_SEGWIT = 1
+	raw := easyBlock(testSegwitCoinbase(true, append([]byte{1}, make([]byte, 31)...)))
+	hash := btc.NewSha2Hash(raw[:80])
+	c := testPeer()
+	c.ProcessNewHeader(raw[:80])
+	b2g := BlocksToGet[hash.BIdx()]
+	b2g.BlockTreeNode.Trusted.Set() // this is what finding LastTrustedBlock does
+
+	bl := c.netBlockPrepare(&BCmsg{pl: raw}, hash)
+	if !bl.Trusted.Get() {
+		t.Fatal("block not trusted")
+	}
+	if er := common.BlockChain.PostCheckBlock(bl); er == nil {
+		t.Fatal("altered witness of a trusted block not detected")
+	}
+
+	NeverTrustBlocks = true
+	defer func() { NeverTrustBlocks = false }()
+	if c.netBlockPrepare(&BCmsg{pl: raw}, hash).Trusted.Get() {
+		t.Fatal("block trusted despite of NeverTrustBlocks")
+	}
+}
+
+// TestLimitedPeer checks that we do not ask pruned peers for the old blocks.
+func TestLimitedPeer(t *testing.T) {
+	fakeB2G(1000)
+	c := testPeer()
+	c.Node.Services = btc.SERVICE_NETWORK_LIMITED
+	c.Node.Height = 2000
+	if !c.GetBlockData() {
+		t.Fatal("nothing requested")
+	}
+	for idx := range c.GetBlockInProgress {
+		if h := BlocksToGet[idx].BlockTreeNode.Height; h < 2000-LIMITED_PEER_BLOCKS {
+			t.Fatal("old block requested from a pruned peer", h)
+		}
+	}
+}
+
+// TestCacheWindow checks that the size of the cached blocks limits how far we go.
+func TestCacheWindow(t *testing.T) {
+	fakeB2G(5000)
+	defer func() {
+		clear(CachedBlocksIdx)
+		CachedBlocksBytes.Store(0)
+	}()
+	common.AverageBlockSize.Store(1000) // the processed blocks were small...
+	common.SyncMaxCacheBytes.Store(300 * 1000e3)
+	for h := uint32(1001); h <= 1300; h++ { // ... but those in the cache are big
+		CachedBlocksAdd(&BlockRcvd{BlockTreeNode: &chain.BlockTreeNode{Height: h}, Size: 1000e3})
+		DelB2G(IndexToBlocksToGet[h][0])
+	}
+	if testPeer().GetBlockData() {
+		t.Fatal("block requested with the cache being full")
+	}
+	common.SyncMaxCacheBytes.Store(301 * 1000e3)
+	if c := testPeer(); !c.GetBlockData() || len(c.GetBlockInProgress) != 1 {
+		t.Fatal("one more block was expected to be requested")
+	}
+}
+
+func TestCacheCounters(t *testing.T) {
+	Fetch.CacheEmpty, Fetch.CacheStuck = 0, 0
+	for len(NetBlocks) > 0 {
+		<-NetBlocks
+	}
+	clear(CachedBlocksIdx)
+	CacheEmptyStart()
+	CacheEmptyStart() // it shall be counted only once
+	CacheEmptyEnd()
+	rec := &BlockRcvd{BlockTreeNode: &chain.BlockTreeNode{Height: 5}}
+	CachedBlocksAdd(rec)
+	CacheEmptyStart()
+	CacheEmptyEnd()
+	CachedBlocksDel(rec)
+	if Fetch.CacheEmpty != 1 || Fetch.CacheStuck != 1 || !Fetch.LastCacheEmpty.IsZero() {
+		t.Fatal("wrong counters", Fetch.CacheEmpty, Fetch.CacheStuck)
 	}
 }

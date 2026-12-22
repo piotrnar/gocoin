@@ -44,6 +44,10 @@ const (
 	MAX_GETDATA_FORWARD          = 2e6   // Keep asking a peer for blocks until having more than 2MB in progress
 	MAX_GETDATA_FORWARD_FAST     = 16e6  // As above, but for the fastest peers during the chain sync
 
+	// Peers without SERVICE_NETWORK only serve the last 288 blocks (BIP159) and may disconnect
+	// us for asking about an older one. Keep some margin, as they may have a newer block already.
+	LIMITED_PEER_BLOCKS = 280
+
 	MAINTANENCE_PERIOD = time.Minute
 
 	MAX_INV_HISTORY = 500

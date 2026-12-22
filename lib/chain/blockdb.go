@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/piotrnar/gocoin/lib/btc"
@@ -27,6 +28,7 @@ const (
 
 	MAX_BLOCKS_TO_WRITE = 1024 // flush the data to disk when exceeding
 	MAX_DATA_WRITE      = 16 * 1024 * 1024
+	MAX_DATA_WAITING    = 4 * MAX_DATA_WRITE // do not accept more blocks when having this much data to write
 )
 
 /*
@@ -105,7 +107,10 @@ type BlockDB struct {
 	maxidxfilepos, maxdatfilepos int64
 	max_data_file_size           uint64
 	mutex, disk_access           sync.Mutex
-	dat_names                    sync.Map // cache for dat_fname(): uint64 (index and the archive bit) -> string
+	write_mutex                  sync.Mutex   // held while writing blocks (lock it before the two above)
+	bg_writing                   atomic.Bool  // set when the background writing is on
+	bg_error                     atomic.Value // set (to a string) when the background writing has failed
+	dat_names                    sync.Map     // cache for dat_fname(): uint64 (index and the archive bit) -> string
 	maxdatfileidx                uint32
 	data_files_keep              uint32
 	data_files_backup            bool
@@ -193,7 +198,10 @@ func (db *BlockDB) GetStats() (s string) {
 
 func (db *BlockDB) BlockAdd(height uint32, bl *btc.Block) (e error) {
 	var trust_it bool
-	var flush bool
+	var b2w *oneB2W
+	var to_write uint64
+
+	db.check_bg_error()
 
 	db.mutex.Lock()
 	idx := bl.Hash.BIdx()
@@ -201,8 +209,8 @@ func (db *BlockDB) BlockAdd(height uint32, bl *btc.Block) (e error) {
 		db.blockIndex[idx] = &oneBl{ipos: -1, trusted: bl.Trusted.Get(), olen: uint32(len(bl.Raw))}
 		db.addToCache(bl.Hash, bl.Raw, bl)
 		db.datToWrite += uint64(len(bl.Raw))
-		db.blocksToWrite <- oneB2W{idx: idx, h: bl.Hash.Hash, data: bl.Raw, height: height, txcount: uint32(bl.TxCount)}
-		flush = len(db.blocksToWrite) >= MAX_BLOCKS_TO_WRITE || db.datToWrite >= MAX_DATA_WRITE
+		to_write = db.datToWrite
+		b2w = &oneB2W{idx: idx, h: bl.Hash.Hash, data: bl.Raw, height: height, txcount: uint32(bl.TxCount)}
 	} else {
 		//fmt.Println("Block", bl.Hash.String(), "already in", rec.trusted, bl.Trusted)
 		if !rec.trusted && bl.Trusted.Get() {
@@ -222,19 +230,49 @@ func (db *BlockDB) BlockAdd(height uint32, bl *btc.Block) (e error) {
 		db.BlockTrusted(bl.Hash.Hash[:])
 	}
 
-	if flush {
-		//fmt.Println("Too many blocksToWrite - flush the data...")
-		if !db.writeAll() {
-			panic("many to write but nothing stored")
+	if b2w != nil {
+		if len(db.blocksToWrite) == cap(db.blocksToWrite) {
+			db.writeAll() // make some room
 		}
-		//fmt.Println("flush done")
+		db.blocksToWrite <- *b2w // never do it with db.mutex locked, as writeOne() needs it
+		if to_write >= MAX_DATA_WAITING {
+			db.writeAll() // the background writing does not keep up, so wait for it
+		} else if to_write >= MAX_DATA_WRITE || len(db.blocksToWrite) >= MAX_BLOCKS_TO_WRITE/2 {
+			db.writeInBackground()
+		}
 	}
 
 	return
 }
 
+// writeInBackground writes all the waiting blocks, without holding up the caller.
+func (db *BlockDB) writeInBackground() {
+	if !db.bg_writing.CompareAndSwap(false, true) {
+		return // already on
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				db.bg_error.Store(fmt.Sprint(r))
+			}
+			db.bg_writing.Store(false)
+		}()
+		db.writeAll()
+	}()
+}
+
+// check_bg_error panics in the caller's thread, if the background writing has failed.
+func (db *BlockDB) check_bg_error() {
+	if er := db.bg_error.Load(); er != nil {
+		panic("BlockDB write: " + er.(string))
+	}
+}
+
 func (db *BlockDB) writeAll() (sync bool) {
 	//sta := time.Now()
+	db.write_mutex.Lock()
+	defer db.write_mutex.Unlock()
+	db.check_bg_error() // do not write anything more after a failure
 	for db.writeOne() {
 		sync = true
 	}
@@ -308,9 +346,11 @@ func (db *BlockDB) writeOne() (written bool) {
 	db.mutex.Lock()
 	db.datToWrite -= uint64(len(b2w.data))
 	rec = db.blockIndex[b2w.idx]
+	discard := rec == nil || rec.ipos != -1
+	trusted := !discard && rec.trusted
 	db.mutex.Unlock()
 
-	if rec == nil || rec.ipos != -1 {
+	if discard {
 		fmt.Println("Block not in the index anymore - discard")
 		written = true
 		return
@@ -356,7 +396,7 @@ func (db *BlockDB) writeOne() (written bool) {
 	if snappied {
 		fl[0] |= BLOCK_SNAPPED
 	}
-	if rec.trusted {
+	if trusted {
 		fl[0] |= BLOCK_TRUSTED
 	}
 
@@ -371,11 +411,11 @@ func (db *BlockDB) writeOne() (written bool) {
 	binary.LittleEndian.PutUint32(fl[52:56], uint32(b2w.txcount))
 	copy(fl[56:136], b2w.data[:80])
 
-	if _, e = db.blockdata.Write(cbts); e != nil {
-		panic(e.Error())
+	if _, e = db.blockdata.Write(cbts); e == nil {
+		_, e = db.blockindx.Write(fl[:])
 	}
-
-	if _, e = db.blockindx.Write(fl[:]); e != nil {
+	if e != nil {
+		db.disk_access.Unlock() // do not hang the other threads
 		panic(e.Error())
 	}
 
@@ -392,6 +432,12 @@ func (db *BlockDB) writeOne() (written bool) {
 	rec.datfileidx = datfileidx
 	rec.fpos = fpos
 	rec.ipos = ipos // must be last - transitions from -1 to real value, signals "written to disk"
+	// The block's status might have changed while we were writing it
+	if db.blockIndex[b2w.idx] != rec {
+		db.setBlockFlag(rec, BLOCK_INVALID)
+	} else if rec.trusted && !trusted {
+		db.setBlockFlag(rec, BLOCK_TRUSTED)
+	}
 	db.mutex.Unlock()
 
 	written = true
@@ -494,6 +540,9 @@ func (db *BlockDB) BlockGetInternal(hash *btc.Uint256, do_not_cache bool) (cache
 			return
 		}
 	}
+	db_rec := rec
+	rec = new(oneBl)
+	*rec = *db_rec // the background writing may be updating the original one
 	db.mutex.Unlock()
 
 	if rec.ipos == -1 {
@@ -550,7 +599,9 @@ func (db *BlockDB) BlockGetInternal(hash *btc.Uint256, do_not_cache bool) (cache
 	}
 
 	if rec.olen == 0 {
-		rec.olen = uint32(len(bl))
+		db.mutex.Lock()
+		db_rec.olen = uint32(len(bl))
+		db.mutex.Unlock()
 	}
 
 	if !do_not_cache {

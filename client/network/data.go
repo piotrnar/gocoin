@@ -208,7 +208,8 @@ func (c *OneConnection) netBlockPrepare(cmd *BCmsg, hash *btc.Uint256) (bl *btc.
 	bl, _ = btc.NewBlockX(b, hash) // if it returned an error, PostCheckBlock() will fail as well
 	bl.Height = b2g.Block.Height
 	bl.MedianPastTime = b2g.Block.MedianPastTime
-	bl.Trusted.Store(b2g.Block.Trusted.Get())
+	// b2g.Block does not know if it became trusted after we had received its header
+	bl.Trusted.Store(b2g.BlockTreeNode.Trusted.Get() && !NeverTrustBlocks)
 	if cmd.trusted {
 		bl.Trusted.Set()
 		common.CountSafe("TrustedMsg-Block")
@@ -312,7 +313,8 @@ func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockT
 	DelB2G(idx) //remove it from BlocksToGet if no more pending downloads
 
 	store_on_disk = len(BlocksToGet) > 10 && common.Get(&common.CFG.Memory.CacheOnDisk) &&
-		len(b2g.Block.Raw) > 16*1024 && LastCommitedHeader.Height-b2g.BlockTreeNode.Height > 10
+		len(b2g.Block.Raw) > 16*1024 && LastCommitedHeader.Height > b2g.BlockTreeNode.Height+10 &&
+		b2g.BlockTreeNode.Height > common.Last.BlockHeight()+PreloadBlocks // no point if we need it right away
 	return
 }
 
@@ -400,6 +402,37 @@ var Fetch struct {
 	BlockSameRcvd    uint64
 
 	CacheEmpty uint64
+
+	// As above, but when we have some further blocks and only the next one is missing
+	WastedCacheStuck time.Duration
+	CacheStuck       uint64
+	lastStuck        bool // whether LastCacheEmpty is about CacheStuck
+}
+
+// CacheEmptyStart is called from the main thread, when it has no block to process.
+func CacheEmptyStart() {
+	if !Fetch.LastCacheEmpty.IsZero() {
+		return
+	}
+	Fetch.LastCacheEmpty = time.Now()
+	if Fetch.lastStuck = CachedBlocksLen() > 0 || len(NetBlocks) > 0; Fetch.lastStuck {
+		Fetch.CacheStuck++
+	} else {
+		Fetch.CacheEmpty++
+	}
+}
+
+// CacheEmptyEnd is called from the main thread, when it gets a block to process.
+func CacheEmptyEnd() {
+	if Fetch.LastCacheEmpty.IsZero() {
+		return
+	}
+	if took := time.Since(Fetch.LastCacheEmpty); Fetch.lastStuck {
+		Fetch.WastedCacheStuck += took
+	} else {
+		Fetch.WastedCacheEmpty += took
+	}
+	Fetch.LastCacheEmpty = time.Time{}
 }
 
 func resize_fetch_arrays(mbatonce int) {
@@ -482,7 +515,12 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	// Let's look for the lowest height block in BlocksToGet that isn't being downloaded yet
 
 	last_block_height := common.Last.BlockHeight()
-	max_height := last_block_height + uint32(common.SyncMaxCacheBytes.Get()/avg_block_size)
+	// The blocks we are downloading may be of a much different size than those already processed
+	cached_block_size := CachedBlocksAvgSize()
+	if cached_block_size == 0 {
+		cached_block_size = avg_block_size
+	}
+	max_height := last_block_height + uint32(common.SyncMaxCacheBytes.Get()/cached_block_size)
 
 	Fetc.HeightA = uint64(last_block_height)
 	Fetc.HeightB = uint64(LowestIndexToBlocksToGet.Load())
@@ -523,7 +561,11 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	resize_fetch_arrays(int(max_blocks_at_once))
 	// All the blocks below scan_from have already been checked for the current value of
 	// cnt_in_progress (and found not suitable), so we do not need to go through them again.
-	scan_from := LowestIndexToBlocksToGet.Load()
+	lowest_height := LowestIndexToBlocksToGet.Load()
+	if (c.Node.Services&btc.SERVICE_NETWORK) == 0 && c.Node.Height > LIMITED_PEER_BLOCKS {
+		lowest_height = max(lowest_height, c.Node.Height-LIMITED_PEER_BLOCKS)
+	}
+	scan_from := lowest_height
 
 	var overdue_block *OneBlockToGet
 	if syncing && fast_peer {
@@ -556,7 +598,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 			max_height = max_height_limit
 		}
 		// Find block to fetch:
-		if max_height < LowestIndexToBlocksToGet.Load() {
+		if max_height < lowest_height {
 			Fetch.BlksCntMax[cnt_in_progress]++
 			break
 		}
@@ -593,7 +635,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		}
 		max_blocks_forward -= max_blocks_forward_decrease
 		max_height = last_block_height + max_blocks_forward
-		scan_from = LowestIndexToBlocksToGet.Load()
+		scan_from = lowest_height
 		continue
 
 	found_it:

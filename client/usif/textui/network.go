@@ -268,9 +268,10 @@ func sync_stats(par string) {
 	lencb := len(network.CachedBlocksIdx)
 	network.CachedBlocksMutex.Unlock()
 
-	fmt.Printf("@%d\tReady: %d   InCacheCnt: %d   Avg.Bl.Size: %d   EmptyCache: %d / %s\n",
+	fmt.Printf("@%d\tReady: %d   InCacheCnt: %d   Avg.Bl.Size: %d   EmptyCache: %d / %s   StuckCache: %d / %s\n",
 		lb, network.LowestIndexToBlocksToGet.Load()-lb-1, lencb,
-		common.AverageBlockSize.Get(), network.Fetch.CacheEmpty, network.Fetch.WastedCacheEmpty.String())
+		common.AverageBlockSize.Get(), network.Fetch.CacheEmpty, network.Fetch.WastedCacheEmpty.String(),
+		network.Fetch.CacheStuck, network.Fetch.WastedCacheStuck.String())
 	tot, _ := common.BytesTotal()
 	if tot > 0 {
 		wst := network.Fetch.BlockBytesWasted

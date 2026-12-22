@@ -458,7 +458,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 			b2g.Block.Trusted.Set()
 			common.CountSafe("TrustedMsg-CmpctBlock")
 		}
-		newbl = &BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode, OneReceivedBlock: orb}
+		newbl = &BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode, OneReceivedBlock: orb, Size: len(b2g.Block.Raw)}
 	} else {
 		if b2g.TmPreproc.IsZero() { // do not overwrite TmPreproc if already set
 			b2g.TmPreproc = time.Now()
@@ -609,5 +609,5 @@ func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 		b2g.Block.Trusted.Set()
 		common.CountSafe("TrustedMsg-BlockTxn")
 	}
-	newbl = &BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode, OneReceivedBlock: orb}
+	newbl = &BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode, OneReceivedBlock: orb, Size: len(b2g.Block.Raw)}
 }

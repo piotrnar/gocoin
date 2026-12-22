@@ -3,6 +3,7 @@ package chain
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/piotrnar/gocoin/lib/btc"
 )
@@ -179,4 +180,68 @@ func TestBlockDBInvalidBeforeWrite(t *testing.T) {
 		t.Fatal("wrong content after reload:", len(heights), db.maxidxfilepos)
 	}
 	db.Close()
+}
+
+// TestBlockDBBackgroundWrite changes the blocks' status and reads them back, while they are being written.
+func TestBlockDBBackgroundWrite(t *testing.T) {
+	const cnt = 120
+	dir := t.TempDir() + "/"
+	opts := &BlockDBOpts{MaxCachedBlocks: 2, CompressOnDisk: true, MaxDataFileSize: 20 << 20}
+	db, _ := openTestDB(t, dir, opts)
+	bls := make([]*btc.Block, cnt)
+	for i := range bls {
+		bls[i] = makeTestBlock(byte(i+1), 1<<20)
+	}
+	invalid := func(i int) bool { return i%10 == 9 }
+
+	for i, bl := range bls {
+		db.BlockAdd(uint32(i+1), bl)
+		if i%3 == 0 {
+			time.Sleep(time.Millisecond) // let the writing get to this block
+		}
+		if invalid(i) {
+			db.BlockInvalid(bl.Hash.Hash[:])
+		} else {
+			bl.Trusted.Set()
+			db.BlockAdd(uint32(i+1), bl) // this is how a block gets trusted in CommitBlock()
+		}
+		if j := i / 2; !invalid(j) {
+			if dat, trusted, er := db.BlockGet(bls[j].Hash); er != nil || !trusted || !bytes.Equal(dat, bls[j].Raw) {
+				t.Fatal("block", j, "read while writing", er, trusted)
+			}
+		}
+	}
+	db.Close()
+
+	db, heights := openTestDB(t, dir, opts)
+	for i, bl := range bls {
+		if _, ok := heights[bl.Hash.Hash]; ok == invalid(i) {
+			t.Fatal("block", i, "present after reload:", ok)
+		}
+		if !invalid(i) {
+			if dat, trusted, er := db.BlockGet(bl.Hash); er != nil || !trusted || !bytes.Equal(dat, bl.Raw) {
+				t.Fatal("block", i, "after reload", er, trusted)
+			}
+		}
+	}
+	db.Close()
+}
+
+// TestBlockDBWriteError checks that a failure of the background writing stops the chain's thread.
+func TestBlockDBWriteError(t *testing.T) {
+	db := NewBlockDBExt(t.TempDir(), nil)
+	db.LoadBlockIndex(nil, nopWalk)
+	defer db.blockindx.Close()
+	db.blockdata.Close() // this will make writing fail
+	db.BlockAdd(1, makeTestBlock(1, 1000))
+	db.writeInBackground()
+	for db.bg_writing.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("write error was not reported")
+		}
+	}()
+	db.BlockAdd(2, makeTestBlock(2, 1000))
 }

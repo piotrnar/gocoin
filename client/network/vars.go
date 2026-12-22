@@ -35,7 +35,8 @@ type BlockRcvd struct {
 	*chain.BlockTreeNode
 	*OneReceivedBlock
 	*btc.BlockExtraInfo
-	Size int
+	Size    int
+	Preload chan *btc.Block // if not nil, the block is being loaded from disk (only used by the main thread)
 }
 
 const (
@@ -51,6 +52,9 @@ const (
 	// BlockOverdueAfter is the shortest time after which, during the chain sync, we ask
 	// another peer for a block that is already being downloaded (see blockOverdueTime).
 	BlockOverdueAfter = 5 * time.Second
+
+	// PreloadBlocks is how many of the next blocks we want to have in memory, when they are cached on disk.
+	PreloadBlocks = 8
 )
 
 type OneBlockToGet struct {
@@ -99,6 +103,8 @@ var (
 	DiscardedBlocks map[btc.BIDX]bool = make(map[btc.BIDX]bool)
 
 	HeadersReceived sys.SyncInt
+
+	NeverTrustBlocks bool // set by "-ntrust" switch
 )
 
 /*
@@ -192,14 +198,41 @@ func CachedBlocksDel(oldbl *BlockRcvd) {
 // resetLastCommitedHeaderBelow moves LastCommitedHeader to root.Parent if
 // LastCommitedHeader is root itself or any of root's descendants - i.e. if it
 // sits inside the branch that is about to be removed by DeleteBranch().
-// Call with MutexRcv locked.
-func resetLastCommitedHeaderBelow(root *chain.BlockTreeNode) {
+// Call with MutexRcv locked. Returns true if it was moved.
+func resetLastCommitedHeaderBelow(root *chain.BlockTreeNode) bool {
 	for n := LastCommitedHeader; n != nil && n.Height >= root.Height; n = n.Parent {
 		if n == root {
 			LastCommitedHeader = root.Parent
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// raiseLastCommitedHeader moves LastCommitedHeader to the highest of the blocks that we
+// still want to get, if any is higher. Otherwise we would not fetch the blocks of the other
+// branches, as the peers announcing their headers again do not move LastCommitedHeader.
+// Make sure to call it with MutexRcv locked and BlockIndexAccess unlocked.
+func raiseLastCommitedHeader() {
+	common.BlockChain.BlockIndexAccess.Lock()
+	for idx, b2g := range BlocksToGet {
+		// make sure that the node is still in the tree
+		if n := b2g.BlockTreeNode; n.Height > LastCommitedHeader.Height && common.BlockChain.BlockIndex[idx] == n {
+			LastCommitedHeader = n
+		}
+	}
+	common.BlockChain.BlockIndexAccess.Unlock()
+}
+
+// CachedBlocksAvgSize returns the average size of the cached blocks or zero if there
+// are too few of them to tell.
+func CachedBlocksAvgSize() (size int) {
+	CachedBlocksMutex.Lock()
+	if cnt := len(CachedBlocksIdx); cnt >= 100 {
+		size = CachedBlocksBytes.Get() / cnt
+	}
+	CachedBlocksMutex.Unlock()
+	return
 }
 
 // delBlockFromDiskCache removes the block's data that we stored in the temp folder.
@@ -215,13 +248,16 @@ func delBlockFromDiskCache(hash *btc.Uint256) {
 // DiscardBranch() if you also need them gone.
 // Make sure to call it with MutexRcv locked and BlockIndexAccess unlocked.
 func DiscardBlock(n *chain.BlockTreeNode, invalid bool) {
-	resetLastCommitedHeaderBelow(n)
+	moved := resetLastCommitedHeaderBelow(n)
 	nodes := common.BlockChain.BranchNodesLocked(n)
 	CachedBlocksMutex.Lock()
 	for _, nd := range nodes {
 		discardBlock(nd, invalid)
 	}
 	CachedBlocksMutex.Unlock()
+	if moved {
+		raiseLastCommitedHeader()
+	}
 }
 
 // DiscardBranch does what DiscardBlock() does, but additionally removes the given

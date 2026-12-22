@@ -96,12 +96,13 @@ func blockUndone(bl *btc.Block) {
 
 func print_sync_stats() {
 	blocksincache := network.LowestIndexToBlocksToGet.Load() - common.Last.Block.Height - 1
-	fmt.Printf("Sync to %d took %s,  Que:%d/%d/%d,  Avg:%dKB,  Cache:%d/%d - Emp:%d/%s\n",
+	fmt.Printf("Sync to %d took %s,  Que:%d/%d/%d,  Avg:%dKB,  Cache:%d/%d - Emp:%d/%s Stuck:%d/%s\n",
 		common.Last.Block.Height, time.Since(common.StartTime).String(),
 		len(network.NetBlocks), blocksincache, network.CachedBlocksLen(),
 		common.AverageBlockSize.Get()>>10,
 		network.CachedBlocksBytes.Get()>>20, common.SyncMaxCacheBytes.Get()>>20,
-		network.Fetch.CacheEmpty, network.Fetch.WastedCacheEmpty.String())
+		network.Fetch.CacheEmpty, network.Fetch.WastedCacheEmpty.String(),
+		network.Fetch.CacheStuck, network.Fetch.WastedCacheStuck.String())
 }
 
 func exit_now() {
@@ -147,10 +148,7 @@ func LocalAcceptBlock(newbl *network.BlockRcvd) (e error) {
 		bl.Trusted.Set()
 	}
 
-	if !network.Fetch.LastCacheEmpty.IsZero() {
-		network.Fetch.WastedCacheEmpty += time.Since(network.Fetch.LastCacheEmpty)
-		network.Fetch.LastCacheEmpty = time.Time{}
-	}
+	network.CacheEmptyEnd()
 
 	common.BlockChain.Unspent.AbortWriting() // abort saving of UTXO.db
 	common.BlockChain.Blocks.BlockAdd(newbl.BlockTreeNode.Height, bl)
@@ -227,8 +225,9 @@ func LocalAcceptBlock(newbl *network.BlockRcvd) (e error) {
 				common.Last.Block.Height == 930e3 || common.Last.Block.Height == 940e3 { // <-- TODO: remove this after testing
 				print_sync_stats()
 				if common.Last.Block.Height <= 200e3 {
-					// Cache underflow counter is not reliable at the beginning of chain sync, so reset it here
+					// Cache underflow counters are not reliable at the beginning of chain sync, so reset them here
 					network.Fetch.CacheEmpty = 0
+					network.Fetch.CacheStuck = 0
 				}
 				if common.Last.Block.Height == lch.Height {
 					syncDoneAnnounced = true
@@ -294,28 +293,26 @@ func del_block_from_disk_cache(hash *btc.Uint256) {
 	os.Remove(tmpfn + ".hashes")
 }
 
-func get_block_from_disk_cache(hash *btc.Uint256) (bl *btc.Block) {
+func get_block_from_disk_cache(hash *btc.Uint256) (bl *btc.Block, e error) {
 	tmpfn := common.TempBlocksDir() + hash.String()
 	dat, e := os.ReadFile(tmpfn)
 	os.Remove(tmpfn)
 	if e != nil {
-		panic(e.Error())
+		return
 	}
 	if bl, e = btc.NewBlock(dat); e != nil {
-		panic(e.Error())
+		return
 	}
-	hashes, e := os.ReadFile(tmpfn + ".hashes")
+	hashes, er := os.ReadFile(tmpfn + ".hashes")
 	os.Remove(tmpfn + ".hashes")
-	if e != nil {
-		fmt.Println("Error reading block data", e.Error())
+	if er != nil {
+		fmt.Println("Error reading block data", er.Error())
 		// hashes not stored - calculate them in BuildTxList()
-		if e = bl.BuildTxList(); e != nil {
-			panic(e.Error())
-		}
+		e = bl.BuildTxList()
 	} else {
 		// hashes stored - do not calculate them in BuildTxList()
 		if e = bl.BuildTxListExt(false); e != nil {
-			panic(e.Error())
+			return
 		}
 		var expected_len int
 		for _, tx := range bl.Txs {
@@ -328,9 +325,7 @@ func get_block_from_disk_cache(hash *btc.Uint256) (bl *btc.Block) {
 			// the file is incomplete (e.g. disk was full) - calculate the hashes after all
 			fmt.Println("Incorrect length of block's hashes file:", len(hashes), "/", expected_len)
 			bl.TotalInputs = 0 // BuildTxListExt() has already counted them
-			if e = bl.BuildTxList(); e != nil {
-				panic(e.Error())
-			}
+			e = bl.BuildTxList()
 			return
 		}
 		// now restore hashes:
@@ -345,6 +340,47 @@ func get_block_from_disk_cache(hash *btc.Uint256) (bl *btc.Block) {
 		}
 	}
 	return
+}
+
+// load_block makes sure that the data of the given block is in memory. It also starts
+// loading the blocks that we will need next, so they are ready when we get to them.
+func load_block(newbl *network.BlockRcvd) {
+	if newbl.Block == nil {
+		var bl *btc.Block
+		if newbl.Preload != nil {
+			bl = <-newbl.Preload
+			newbl.Preload = nil
+		} else {
+			var e error
+			if bl, e = get_block_from_disk_cache(newbl.BlockTreeNode.BlockHash); e != nil {
+				panic(e.Error())
+			}
+		}
+		if bl == nil {
+			panic("Cannot load block " + newbl.BlockTreeNode.BlockHash.String() + " from the disk cache")
+		}
+		bl.BlockExtraInfo = *newbl.BlockExtraInfo
+		newbl.Block = bl
+	}
+
+	network.CachedBlocksMutex.Lock()
+	for h := newbl.BlockTreeNode.Height + 1; h <= newbl.BlockTreeNode.Height+network.PreloadBlocks; h++ {
+		for _, rec := range network.CachedBlocksIdx[h] {
+			if rec.Block == nil && rec.Preload == nil {
+				rec.Preload = make(chan *btc.Block, 1)
+				go func(res chan *btc.Block, hash *btc.Uint256) {
+					bl, e := get_block_from_disk_cache(hash)
+					if e != nil {
+						// this is fine if the block has just been discarded
+						common.CountSafe("BlockPreloadError")
+						bl = nil
+					}
+					res <- bl // it never blocks
+				}(rec.Preload, rec.BlockTreeNode.BlockHash)
+			}
+		}
+	}
+	network.CachedBlocksMutex.Unlock()
 }
 
 func retry_cached_blocks() bool {
@@ -418,10 +454,7 @@ not_found:
 	// found a suitable block
 	common.Busy()
 
-	if newbl.Block == nil {
-		newbl.Block = get_block_from_disk_cache(newbl.BlockTreeNode.BlockHash)
-		newbl.Block.BlockExtraInfo = *newbl.BlockExtraInfo
-	}
+	load_block(newbl)
 
 	// Remove it from the cache before accepting, because if the block is invalid,
 	// LocalAcceptBlock() discards it, along with all its descendants that we have cached.
@@ -485,10 +518,7 @@ func HandleNetBlock(newbl *network.BlockRcvd) {
 		return
 	}
 
-	if newbl.Block == nil {
-		newbl.Block = get_block_from_disk_cache(newbl.BlockTreeNode.BlockHash)
-		newbl.Block.BlockExtraInfo = *newbl.BlockExtraInfo
-	}
+	load_block(newbl)
 
 	common.Busy()
 	if e := LocalAcceptBlock(newbl); e != nil {
@@ -500,11 +530,7 @@ func HandleNetBlock(newbl *network.BlockRcvd) {
 	}
 	retryCachedBlocks = retry_cached_blocks()
 	if !retryCachedBlocks && network.BlocksToGetCnt() != 0 {
-		now := time.Now()
-		if network.Fetch.LastCacheEmpty.IsZero() {
-			network.Fetch.CacheEmpty++
-			network.Fetch.LastCacheEmpty = now
-		}
+		network.CacheEmptyStart()
 	}
 }
 
@@ -689,6 +715,7 @@ func main() {
 	}()
 
 	common.InitConfig()
+	network.NeverTrustBlocks = *neverstrust
 
 	// hook stdout/stderr/stdin, so the WebUI can mirror the text console
 	vcon.Init(common.CFG.TextUI_Enabled)
@@ -861,11 +888,7 @@ func main() {
 						<-retry_blocks_now
 					}
 					if network.BlocksToGetCnt() != 0 {
-						now := time.Now()
-						if network.Fetch.LastCacheEmpty.IsZero() {
-							network.Fetch.CacheEmpty++
-							network.Fetch.LastCacheEmpty = now
-						}
+						network.CacheEmptyStart()
 					}
 				}
 			}

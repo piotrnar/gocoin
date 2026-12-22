@@ -81,3 +81,43 @@ func TestInvalidCachedBlock(t *testing.T) {
 		t.Fatal("the valid block was not accepted")
 	}
 }
+
+// TestDiskCache processes blocks that are cached on disk, with one of them being invalid.
+func TestDiskCache(t *testing.T) {
+	openTestChain(t)
+	const cnt, invalid = 30, 25
+	parent := common.BlockChain.LastBlock()
+	for i := 1; i <= cnt; i++ {
+		value := uint64(50e8)
+		if i == invalid {
+			value++
+		}
+		bl := makeTestBlock(t, parent, value, byte(i))
+		fn := common.TempBlocksDir() + bl.Hash.String()
+		if er := os.WriteFile(fn, bl.Raw, 0600); er != nil {
+			t.Fatal(er)
+		}
+		os.WriteFile(fn+".hashes", bl.Txs[0].Hash.Hash[:], 0600)
+		rec := cacheTestBlock(bl)
+		rec.BlockExtraInfo = &btc.BlockExtraInfo{VerifyFlags: bl.VerifyFlags, Height: bl.Height}
+		rec.Block = nil
+		parent = rec.BlockTreeNode
+	}
+	highestAcceptedBlock = 0
+	for retry_cached_blocks() {
+	}
+	if h := common.BlockChain.LastBlock().Height; h != invalid-1 {
+		t.Fatal("chain at height", h)
+	}
+	if network.CachedBlocksLen() != 0 {
+		t.Fatal("descendants of the invalid block still in the cache")
+	}
+	for i := 0; ; i++ { // some of the discarded ones may still be loading
+		if fs, _ := os.ReadDir(common.TempBlocksDir()); len(fs) == 0 {
+			break
+		} else if i == 100 {
+			t.Fatal("files left in the disk cache:", len(fs))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
