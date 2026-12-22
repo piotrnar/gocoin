@@ -492,3 +492,25 @@ func TestPackReceived(t *testing.T) {
 		}
 	}
 }
+
+func TestBlocksReady(t *testing.T) {
+	clear(CachedBlocksIdx)
+	for _, x := range []struct{ lowest, height, ready uint32 }{
+		{0, 981180, 0}, // all synced
+		{1000, 900, 99},
+		{901, 900, 0},
+		{900, 900, 0}, // the block has just been accepted
+	} {
+		LowestIndexToBlocksToGet.Store(x.lowest)
+		if got := BlocksReady(x.height); got != x.ready {
+			t.Error("lowest", x.lowest, "height", x.height, "ready", got)
+		}
+	}
+	LowestIndexToBlocksToGet.Store(0)
+	rec := &BlockRcvd{BlockTreeNode: &chain.BlockTreeNode{Height: 901}}
+	CachedBlocksAdd(rec) // the last block is waiting in the cache
+	if got := BlocksReady(900); got != 1 {
+		t.Error("ready", got, "with one block in the cache")
+	}
+	CachedBlocksDel(rec)
+}

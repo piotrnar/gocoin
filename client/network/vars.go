@@ -234,6 +234,18 @@ func CachedBlocksAvgSize() (size int) {
 	return
 }
 
+// BlocksReady returns how many blocks above the given height we have, before the first missing one.
+func BlocksReady(height uint32) uint32 {
+	lowest := LowestIndexToBlocksToGet.Load()
+	if lowest == 0 {
+		return uint32(CachedBlocksLen()) // nothing more to get
+	}
+	if lowest <= height {
+		return 0
+	}
+	return lowest - height - 1
+}
+
 // DiscardBlock marks the given block, and all of its descendants, as not to be
 // fetched. Set invalid to true only if the block has actually failed verification -
 // see the comment at DiscardedBlocks. The tree nodes are left in place - see

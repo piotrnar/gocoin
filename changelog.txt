@@ -8,6 +8,7 @@
 * Lib/chain: new blocks are compressed and written to disk in the background, so it no longer holds up the processing of the next ones
 * Lib/chain: witness data is now verified also for trusted blocks, as they may come from untrusted peers
 * Client: blocks downloaded ahead during chain sync are now kept only in RAM, in a compact form (taking about 1/3 of the memory they used to), and no longer in the "tmpblk" folder on disk - the "Memory.CacheOnDisk" config value is gone and the default "Memory.SyncCacheSize" is now 1000 (MB); since the size is no longer multiplied by 4, consider changing it to 1000, if your config file has the old default of 500
+* Client: fixed the number of blocks ready to process being shown as over 4 billion, in the chain sync stats ("Que") and in TextUI's "ss" command ("Ready"), when there were no more blocks to get
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses

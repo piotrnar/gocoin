@@ -95,7 +95,7 @@ func blockUndone(bl *btc.Block) {
 }
 
 func print_sync_stats() {
-	blocksincache := network.LowestIndexToBlocksToGet.Load() - common.Last.Block.Height - 1
+	blocksincache := network.BlocksReady(common.Last.Block.Height)
 	fmt.Printf("Sync to %d took %s,  Que:%d/%d/%d,  Avg:%dKB,  Cache:%d/%d - Emp:%d/%s Stuck:%d/%s\n",
 		common.Last.Block.Height, time.Since(common.StartTime).String(),
 		len(network.NetBlocks), blocksincache, network.CachedBlocksLen(),
