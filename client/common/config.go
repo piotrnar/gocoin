@@ -19,9 +19,9 @@ import (
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
-const LastTrustedBTCBlock = "00000000000000000000faa3c7b323cb3b9cb7392874a8a030ca7113d179c8bd" // #976460
+const LastTrustedBTCBlock = "0000000000000000000000c58963fa16d87ecbda659740425dc53ada6439d5fa" // #981160
 const LastTrustedTN3Block = "00000000000000fa9c23f20506e6c57b6dda928fb2110629bf5d29df2f737ad2" // #3800000
-const LastTrustedTN4Block = "00000000000000004e87210a68b31dd891f2c467fed3317c2667f6b07a3b9b52" // #161957
+const LastTrustedTN4Block = "00000000000000011d1ef9ae4cf8d788a97641279ab1e235f0a2f515a541ff1a" // #167666
 
 var (
 	ConfigFile string = "gocoin.conf"
