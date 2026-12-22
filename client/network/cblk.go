@@ -435,7 +435,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 			fmt.Println(c.ConnID, "Corrupt CmpctBlkA")
 			os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0700)
 
-			if b2g.Block.MerkleRootMatch() {
+			if common.BlockChain.DataAuthentic(b2g.Block) {
 				fmt.Println("It was a wrongly mined one - clean it up")
 				DiscardBranch(b2g.BlockTreeNode)
 			} else {
@@ -586,7 +586,7 @@ func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 		//c.DoS("BadCmpctBlockB")
 		os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0700)
 
-		if b2g.Block.MerkleRootMatch() {
+		if common.BlockChain.DataAuthentic(b2g.Block) {
 			fmt.Println("It was a wrongly mined one - clean it up")
 			DiscardBranch(b2g.BlockTreeNode)
 		} else {

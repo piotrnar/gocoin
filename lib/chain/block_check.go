@@ -139,6 +139,65 @@ func (ch *Chain) ApplyBlockFlags(bl *btc.Block) {
 	bl.VerifyFlags = ch.GetBlockFlags(bl.Height, bl.BlockTime())
 }
 
+// checkWitness verifies the witness data against the commitment from the coinbase.
+// bl.VerifyFlags must be set and the merkle root of the transactions already checked.
+func checkWitness(bl *btc.Block) (er error) {
+	var had_witness bool
+
+	// Verify merkle root of witness data
+	if (bl.VerifyFlags & script.VER_WITNESS) != 0 {
+		var i int
+		for i = len(bl.Txs[0].TxOut) - 1; i >= 0; i-- {
+			o := bl.Txs[0].TxOut[i]
+			if len(o.Pk_script) >= 38 && bytes.Equal(o.Pk_script[:6], []byte{0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed}) {
+				if len(bl.Txs[0].SegWit) != 1 || len(bl.Txs[0].SegWit[0]) != 1 || len(bl.Txs[0].SegWit[0][0]) != 32 {
+					er = errors.New("CheckBlock() : invalid witness nonce size - RPC_Result:bad-witness-nonce-size")
+					fmt.Println(er.Error())
+					fmt.Println(bl.Hash.String(), len(bl.Txs[0].SegWit))
+					return
+				}
+
+				// The malleation check is ignored; as the transaction tree itself
+				// already does not permit it, it is impossible to trigger in the
+				// witness tree.
+				merkle, _ := btc.GetWitnessMerkle(bl.Txs)
+				with_nonce := btc.Sha2Sum(append(merkle, bl.Txs[0].SegWit[0][0]...))
+
+				if !bytes.Equal(with_nonce[:], o.Pk_script[6:38]) {
+					er = errors.New("CheckBlock(): Witness Merkle mismatch - RPC_Result:bad-witness-merkle-match")
+					return
+				}
+
+				had_witness = true
+				break
+			}
+		}
+	}
+
+	if !had_witness {
+		for _, t := range bl.Txs {
+			if t.SegWit != nil {
+				er = errors.New("CheckBlock(): unexpected witness data found - RPC_Result:unexpected-witness")
+				return
+			}
+		}
+	}
+
+	return
+}
+
+// DataAuthentic returns true if the block's data (including the witness) is exactly what
+// has been mined. If such a block fails PostCheckBlock(), it is invalid for real. Otherwise
+// the data was altered (the witness is not covered by the block's hash) and the block may
+// still be valid.
+func (ch *Chain) DataAuthentic(bl *btc.Block) bool {
+	if !bl.MerkleRootMatch() {
+		return false
+	}
+	ch.ApplyBlockFlags(bl)
+	return checkWitness(bl) == nil
+}
+
 func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 	// Size limits
 	if len(bl.Raw) < 81 {
@@ -198,7 +257,6 @@ func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 
 	if !bl.Trusted.Get() {
 		var blockTime uint32
-		var had_witness bool
 
 		if (bl.VerifyFlags & script.VER_CSV) != 0 {
 			blockTime = bl.MedianPastTime
@@ -206,43 +264,8 @@ func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 			blockTime = bl.BlockTime()
 		}
 
-		// Verify merkle root of witness data
-		if (bl.VerifyFlags & script.VER_WITNESS) != 0 {
-			var i int
-			for i = len(bl.Txs[0].TxOut) - 1; i >= 0; i-- {
-				o := bl.Txs[0].TxOut[i]
-				if len(o.Pk_script) >= 38 && bytes.Equal(o.Pk_script[:6], []byte{0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed}) {
-					if len(bl.Txs[0].SegWit) != 1 || len(bl.Txs[0].SegWit[0]) != 1 || len(bl.Txs[0].SegWit[0][0]) != 32 {
-						er = errors.New("CheckBlock() : invalid witness nonce size - RPC_Result:bad-witness-nonce-size")
-						fmt.Println(er.Error())
-						fmt.Println(bl.Hash.String(), len(bl.Txs[0].SegWit))
-						return
-					}
-
-					// The malleation check is ignored; as the transaction tree itself
-					// already does not permit it, it is impossible to trigger in the
-					// witness tree.
-					merkle, _ := btc.GetWitnessMerkle(bl.Txs)
-					with_nonce := btc.Sha2Sum(append(merkle, bl.Txs[0].SegWit[0][0]...))
-
-					if !bytes.Equal(with_nonce[:], o.Pk_script[6:38]) {
-						er = errors.New("CheckBlock(): Witness Merkle mismatch - RPC_Result:bad-witness-merkle-match")
-						return
-					}
-
-					had_witness = true
-					break
-				}
-			}
-		}
-
-		if !had_witness {
-			for _, t := range bl.Txs {
-				if t.SegWit != nil {
-					er = errors.New("CheckBlock(): unexpected witness data found - RPC_Result:unexpected-witness")
-					return
-				}
-			}
+		if er = checkWitness(bl); er != nil {
+			return
 		}
 
 		// Check transactions - this is the most time consuming task

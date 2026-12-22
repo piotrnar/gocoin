@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
@@ -124,7 +123,15 @@ func (c *OneConnection) netBlockReceived(cmd *BCmsg) {
 	hash := btc.NewSha2Hash(b[:80])
 	//fmt.Println("got block data", hash.String())
 
-	b2g, orb, store_on_disk := c.netBlockCheckIn(cmd, hash)
+	bl := c.netBlockPrepare(cmd, hash)
+	if bl == nil {
+		return
+	}
+
+	// This takes a while, so never do it with MutexRcv locked
+	er := common.BlockChain.PostCheckBlock(bl)
+
+	b2g, orb, store_on_disk := c.netBlockCheckIn(bl, er)
 	if b2g == nil {
 		return
 	}
@@ -159,30 +166,21 @@ func (c *OneConnection) netBlockReceived(cmd *BCmsg) {
 		OneReceivedBlock: orb, BlockExtraInfo: bei, Size: size})
 }
 
-// netBlockCheckIn does the part of netBlockReceived that needs MutexRcv.
-// It returns nil b2g, if the block is not to be queued.
-// MutexRcv is released with defer, because the block's data comes from the peer and
-// Run() recovers from panics - MutexRcv left locked would hang the entire node.
-func (c *OneConnection) netBlockCheckIn(cmd *BCmsg, hash *btc.Uint256) (b2g *OneBlockToGet, orb *OneReceivedBlock, store_on_disk bool) {
+// netBlockPrepare finds out whether we want the received block.
+// If so, it returns a new object with the block's data, ready for PostCheckBlock().
+// The object is not shared with the other threads, so it can be used without MutexRcv.
+func (c *OneConnection) netBlockPrepare(cmd *BCmsg, hash *btc.Uint256) (bl *btc.Block) {
 	b := cmd.pl
 	idx := hash.BIdx()
 
 	MutexRcv.Lock()
 	defer MutexRcv.Unlock()
 
-	// the blocks seems to be fine
-	if rb, got := ReceivedBlocks[idx]; got {
-		rb.DownloadCnt++
-		Fetch.BlockBytesWasted += uint64(len(b))
-		Fetch.BlockSameRcvd++
-		c.Mutex.Lock()
-		delete(c.GetBlockInProgress, idx)
-		c.Mutex.Unlock()
+	if c.blockAlreadyReceived(idx, len(b)) {
 		return
 	}
 
-	// remove from BlocksToGet:
-	b2g = BlocksToGet[idx]
+	b2g := BlocksToGet[idx]
 	if b2g == nil {
 		//fmt.Println("Block", hash.String(), " from", conn.PeerAddr.Ip(), conn.Node.Agent, " was not expected")
 
@@ -196,7 +194,7 @@ func (c *OneConnection) netBlockCheckIn(cmd *BCmsg, hash *btc.Uint256) (b2g *One
 				common.CountSafe("ErrUnreqBlock")
 			}
 			//conn.Disconnect()
-			return // b2g is nil here
+			return
 		}
 		if sta == PH_STATUS_NEW {
 			b2g.SendInvs = true
@@ -207,16 +205,48 @@ func (c *OneConnection) netBlockCheckIn(cmd *BCmsg, hash *btc.Uint256) (b2g *One
 
 	//fmt.Println("block", b2g.BlockTreeNode.Height," len", len(b), " got from", conn.PeerAddr.Ip(), b2g.InProgress)
 
-	prev_block_raw := b2g.Block.Raw // in case if it's a corrupt one
-	b2g.Block.Raw = b
+	bl, _ = btc.NewBlockX(b, hash) // if it returned an error, PostCheckBlock() will fail as well
+	bl.Height = b2g.Block.Height
+	bl.MedianPastTime = b2g.Block.MedianPastTime
+	bl.Trusted.Store(b2g.Block.Trusted.Get())
 	if cmd.trusted {
-		b2g.Block.Trusted.Set()
+		bl.Trusted.Set()
 		common.CountSafe("TrustedMsg-Block")
 	}
+	return
+}
 
-	er := common.BlockChain.PostCheckBlock(b2g.Block)
+// blockAlreadyReceived returns true (and does the bookkeeping) if we have this block already.
+// Make sure to call it with MutexRcv locked.
+func (c *OneConnection) blockAlreadyReceived(idx btc.BIDX, size int) bool {
+	rb, got := ReceivedBlocks[idx]
+	if got {
+		rb.DownloadCnt++
+		Fetch.BlockBytesWasted += uint64(size)
+		Fetch.BlockSameRcvd++
+		c.Mutex.Lock()
+		delete(c.GetBlockInProgress, idx)
+		c.Mutex.Unlock()
+	}
+	return got
+}
+
+// netBlockCheckIn takes the block that went through PostCheckBlock(), which returned er.
+// It returns nil b2g, if the block is not to be queued.
+// MutexRcv is released with defer, because the block's data comes from the peer and
+// Run() recovers from panics - MutexRcv left locked would hang the entire node.
+func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockToGet, orb *OneReceivedBlock, store_on_disk bool) {
+	hash := bl.Hash
+	idx := hash.BIdx()
+
+	MutexRcv.Lock()
+	defer MutexRcv.Unlock()
+
+	// MutexRcv was not locked while we were checking the block, so things may have changed
+	b2g = BlocksToGet[idx]
+
 	if er != nil {
-		fmt.Println("Corrupt block", hash.String(), b2g.BlockTreeNode.Height)
+		fmt.Println("Corrupt block", hash.String(), bl.Height)
 		fmt.Println(" ... received from", c.PeerAddr.Ip(), er.Error())
 		//ioutil.WriteFile(hash.String()+"-"+conn.PeerAddr.Ip()+".bin", b, 0700)
 		c.DoS("BadBlock")
@@ -224,19 +254,33 @@ func (c *OneConnection) netBlockCheckIn(cmd *BCmsg, hash *btc.Uint256) (b2g *One
 		// We don't need to remove from conn.GetBlockInProgress as we're disconnecting
 		// ... decreasing of b2g.InProgress will also be done then.
 
-		if b2g.Block.MerkleRootMatch() && !strings.Contains(er.Error(), "RPC_Result:bad-witness-nonce-size") {
+		if common.BlockChain.DataAuthentic(bl) {
 			fmt.Println(" <- It was a wrongly mined one - give it up")
-			DiscardBranch(b2g.BlockTreeNode)
+			if b2g != nil { // otherwise it is already discarded (or received from another peer)
+				DiscardBranch(b2g.BlockTreeNode)
+			}
 		} else {
-			fmt.Println(" <- Merkle Root not matching - discard the data:", len(b2g.Block.Txs), b2g.Block.TxCount,
-				b2g.Block.TxOffset, b2g.Block.BlockWeight, b2g.TotalInputs)
 			// We just recived a corrupt copy from the peer. We will ask another peer for it.
-			// But discard the data we extracted from this one, so it won't confuse us later.
-			b2g.dropBlockData(prev_block_raw)
+			fmt.Println(" <- Merkle Root or witness not matching - discard the data:", len(bl.Txs), bl.TxCount,
+				bl.TxOffset, bl.BlockWeight, bl.TotalInputs)
 		}
 
 		return nil, nil, false
 	}
+
+	if c.blockAlreadyReceived(idx, len(bl.Raw)) {
+		return nil, nil, false // another peer was faster
+	}
+
+	if b2g == nil {
+		// discarded in the meantime
+		common.CountSafe("BlockRcvdDiscarded")
+		c.Mutex.Lock()
+		delete(c.GetBlockInProgress, idx)
+		c.Mutex.Unlock()
+		return nil, nil, false
+	}
+	b2g.Block = bl
 
 	orb = &OneReceivedBlock{TmStart: b2g.Started, TmPreproc: b2g.TmPreproc,
 		TmDownload: c.LastMsgTime, FromConID: c.ConnID, DoInvs: b2g.SendInvs}
@@ -249,7 +293,14 @@ func (c *OneConnection) netBlockCheckIn(cmd *BCmsg, hash *btc.Uint256) (b2g *One
 		c.cntInc("NewBlock!")
 		orb.TxMissing = -2
 	} else {
-		c.X.BlockDowloadTime = time.Since(bip.start)
+		took := time.Since(bip.start)
+		c.X.BlockDowloadTime = took
+		c.updateGetDataWindow(len(bl.Raw), took)
+		if avgBlockDlTime == 0 {
+			avgBlockDlTime = took
+		} else {
+			avgBlockDlTime += (took - avgBlockDlTime) / 32
+		}
 		delete(c.GetBlockInProgress, idx)
 		c.cntInc("NewBlock")
 		orb.TxMissing = -1
@@ -359,8 +410,32 @@ func resize_fetch_arrays(mbatonce int) {
 	}
 }
 
+// updateGetDataWindow adjusts how much block data we want to have in progress for this
+// peer. During the chain sync, the faster it delivers the blocks, the more we ask for.
+func (c *OneConnection) updateGetDataWindow(size int, took time.Duration) {
+	if !doingChainSync() {
+		c.getDataWindow = MAX_GETDATA_FORWARD
+		return
+	}
+	if took < time.Second {
+		c.getDataWindow += size
+	} else if took > 3*time.Second {
+		c.getDataWindow -= size
+	}
+	// all the peers together shall not take more than half of the cache
+	max_window := common.SyncMaxCacheBytes.Get() / (2 * int(max(1, common.Get(&common.CFG.Net.MaxOutCons))))
+	c.getDataWindow = max(MAX_GETDATA_FORWARD, min(c.getDataWindow, max_window, MAX_GETDATA_FORWARD_FAST))
+}
+
+// blockOverdueTime returns the time after which, during the chain sync, a block that is
+// being downloaded should be asked from another peer. It depends on how long it usually
+// takes, so we do not download everything twice when the connection is slow.
+// Make sure to call it with MutexRcv locked.
+func blockOverdueTime() time.Duration {
+	return max(BlockOverdueAfter, 2*avgBlockDlTime)
+}
+
 func (c *OneConnection) GetBlockData() (yes bool) {
-	//MAX_GETDATA_FORWARD
 	// Need to send getdata...?
 	MutexRcv.Lock()
 	defer MutexRcv.Unlock()
@@ -380,6 +455,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		return
 	}
 	cbip := len(c.GetBlockInProgress)
+	fast_peer := c.X.BlockDowloadTime != 0 && c.X.BlockDowloadTime <= avgBlockDlTime
 	c.Mutex.Unlock()
 
 	if cbip >= MAX_PEERS_BLOCKS_IN_PROGRESS {
@@ -392,7 +468,8 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	avg_block_size := common.AverageBlockSize.Get()
 	block_data_in_progress := cbip * avg_block_size
 
-	if block_data_in_progress > 0 && (block_data_in_progress+avg_block_size) > MAX_GETDATA_FORWARD {
+	data_window := max(MAX_GETDATA_FORWARD, c.getDataWindow)
+	if block_data_in_progress > data_window {
 		Fetch.MaxBytesInProgress++
 		// wake up in a few seconds, maybe some blocks will complete by then
 		c.nextGetData = time.Now().Add(1 * time.Second) // wait for some blocks to complete
@@ -434,11 +511,47 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	var cnt_in_progress uint32
 	var lowest_found *OneBlockToGet
 
+	now := time.Now()
+	syncing := doingChainSync()
+	overdue_time := blockOverdueTime()
+	// While syncing the chain, do not download a block again, unless it takes too long
+	can_ask_again := func(v *OneBlockToGet) bool {
+		return !syncing || now.Sub(v.LastAsked) > overdue_time
+	}
+	var any_to_ask_again bool
+
 	resize_fetch_arrays(int(max_blocks_at_once))
 	// All the blocks below scan_from have already been checked for the current value of
 	// cnt_in_progress (and found not suitable), so we do not need to go through them again.
 	scan_from := LowestIndexToBlocksToGet.Load()
+
+	var overdue_block *OneBlockToGet
+	if syncing && fast_peer {
+		// An overdue block that we will need soon goes first, as it would hold up all the others
+	find_overdue:
+		for bh := scan_from; bh <= min(max_height_limit, last_block_height+max_blocks_forward/4); bh++ {
+			for _, idx := range IndexToBlocksToGet[bh] {
+				v := BlocksToGet[idx]
+				if v.InProgress == 0 || v.InProgress >= max_blocks_at_once || len(v.OnlyFetchFrom) != 0 || !can_ask_again(v) {
+					continue
+				}
+				c.Mutex.Lock()
+				_, ok := c.GetBlockInProgress[idx]
+				c.Mutex.Unlock()
+				if !ok {
+					common.CountSafe("BlockOverdueAsk")
+					overdue_block = v
+					break find_overdue
+				}
+			}
+		}
+	}
+
 	for {
+		if overdue_block != nil {
+			lowest_found, overdue_block = overdue_block, nil
+			goto found_it
+		}
 		if max_height > max_height_limit {
 			max_height = max_height_limit
 		}
@@ -456,7 +569,10 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 						BlocksToGetFailedCheck = time.Time{}
 						continue
 					}
-					if uint32(v.InProgress) == cnt_in_progress {
+					if v.InProgress != 0 && can_ask_again(v) {
+						any_to_ask_again = true
+					}
+					if v.InProgress == cnt_in_progress && (cnt_in_progress == 0 || can_ask_again(v)) {
 						c.Mutex.Lock()
 						_, ok := c.GetBlockInProgress[idx]
 						c.Mutex.Unlock()
@@ -471,7 +587,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		}
 
 		// If we came here, we did not find it.
-		if cnt_in_progress++; cnt_in_progress >= max_blocks_at_once {
+		if cnt_in_progress++; cnt_in_progress >= max_blocks_at_once || !any_to_ask_again {
 			Fetch.ReachEndOfLoop++
 			break
 		}
@@ -486,6 +602,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		binary.Write(invs, binary.LittleEndian, MSG_WITNESS_BLOCK)
 		invs.Write(lowest_found.BlockHash.Hash[:])
 		lowest_found.InProgress++
+		lowest_found.LastAsked = now
 		cnt++
 
 		c.Mutex.Lock()
@@ -499,7 +616,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 			break // no more than 2000 blocks in progress / peer
 		}
 		block_data_in_progress += avg_block_size
-		if block_data_in_progress > MAX_GETDATA_FORWARD {
+		if block_data_in_progress > data_window {
 			Fetch.ReachMaxData++
 			break
 		}
@@ -510,8 +627,13 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	if cnt == 0 {
 		//fmt.Println(c.ConnID, "fetch nothing", cbip, block_data_in_progress, max_height-common.Last.BlockHeight(), cnt_in_progress)
 		Fetch.Nothing++
-		// wake up in a few seconds, maybe it will be different next time
-		c.nextGetData = time.Now().Add(5 * time.Second)
+		// try again later, maybe it will be different next time
+		if syncing {
+			// the window moves with each accepted block, so do not let the cache drain
+			c.nextGetData = time.Now().Add(500 * time.Millisecond)
+		} else {
+			c.nextGetData = time.Now().Add(5 * time.Second)
+		}
 		return
 	}
 

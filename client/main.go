@@ -423,6 +423,10 @@ not_found:
 		newbl.Block.BlockExtraInfo = *newbl.BlockExtraInfo
 	}
 
+	// Remove it from the cache before accepting, because if the block is invalid,
+	// LocalAcceptBlock() discards it, along with all its descendants that we have cached.
+	network.CachedBlocksDel(newbl)
+
 	e := LocalAcceptBlock(newbl)
 	if e != nil {
 		fmt.Println("AcceptBlock2", newbl.BlockTreeNode.BlockHash.String(), "-", e.Error())
@@ -433,8 +437,6 @@ not_found:
 	if usif.Exit_now.Get() {
 		return false
 	}
-	// remove it from cache
-	network.CachedBlocksDel(newbl)
 
 	// about retry_cached_blocks() now, to give the main task time for doing other things
 	return network.CachedBlocksLen() > 0

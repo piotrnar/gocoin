@@ -953,6 +953,7 @@ func (c *OneConnection) Run() {
 		case "block": //block received
 			c.netBlockReceived(cmd)
 			c.MutexSetBool(&c.X.GetBlocksDataNow, true) // ask for more blocks during next tick
+			next_tick = now                             // ... and do not wait for it
 
 		case "getblocks":
 			c.GetBlocks(cmd.pl)

@@ -1,5 +1,8 @@
 1.12.1:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error
+* Client: fixed a crash ("CachedBlocksDel called on block that is not in CachedBlocksIdx") when a block taken from the blocks cache turned out to be invalid (or a reorg to it failed); if there was another block cached at the same height, that one was silently lost instead
+* Client/Net: faster chain sync (IBD), with the blocks cache less likely to run empty - received blocks are verified in parallel and no longer hold up the block processing thread, peers are asked for more blocks as soon as they deliver one (the fast ones for up to 16MB at once), a block that is overdue gets asked from another (fast) peer without waiting for the cache to fill up, other blocks are no longer downloaded more than once, peers with nothing to fetch check again after 0.5 instead of 5 seconds
+* Client/Net: a valid block is no longer discarded as invalid (until restart, while banning the peers that announce it) after a peer sends us its copy with altered witness data - now only the sender's copy is dropped and the block gets fetched from another peer
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses

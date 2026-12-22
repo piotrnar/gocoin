@@ -47,11 +47,16 @@ const (
 	// Such a block is not marked as invalid, so we will fetch it again (and not ban
 	// anyone) if its header gets announced to us once more.
 	GiveUpOnBlockAfter = 60 * time.Minute
+
+	// BlockOverdueAfter is the shortest time after which, during the chain sync, we ask
+	// another peer for a block that is already being downloaded (see blockOverdueTime).
+	BlockOverdueAfter = 5 * time.Second
 )
 
 type OneBlockToGet struct {
 	Started   time.Time
 	TmPreproc time.Time
+	LastAsked time.Time // when we have last sent "getdata" for this block
 	*btc.Block
 	*chain.BlockTreeNode
 	// OnlyFetchFrom holds peersdb.PeerAddr.UniqID() of the peers that announced this
@@ -70,7 +75,8 @@ var (
 	IndexToBlocksToGet       map[uint32][]btc.BIDX          = make(map[uint32][]btc.BIDX)
 	LowestIndexToBlocksToGet atomic.Uint32
 	LastCommitedHeader       *chain.BlockTreeNode
-	HeadersSyncDone          sys.SyncBool // set when our header chain reaches the network's tip
+	avgBlockDlTime           time.Duration // moving average of how long it takes to get a block we asked for
+	HeadersSyncDone          sys.SyncBool  // set when our header chain reaches the network's tip
 	MutexRcv                 sync.Mutex
 
 	NetBlocks chan *BlockRcvd     = make(chan *BlockRcvd, 512)

@@ -41,7 +41,8 @@ const (
 
 	MAX_PEERS_BLOCKS_IN_PROGRESS = 500
 	MAX_BLOCKS_FORWARD_CNT       = 50000 // Never ask for a block higher than current top + this value
-	MAX_GETDATA_FORWARD          = 2e6   // Download up to 2MB forward (or one block)
+	MAX_GETDATA_FORWARD          = 2e6   // Keep asking a peer for blocks until having more than 2MB in progress
+	MAX_GETDATA_FORWARD_FAST     = 16e6  // As above, but for the fastest peers during the chain sync
 
 	MAINTANENCE_PERIOD = time.Minute
 
@@ -220,6 +221,7 @@ type OneConnection struct {
 
 	writing_thread_done      sync.WaitGroup
 	keepBlocksOver           int
+	getDataWindow            int // adjusted by updateGetDataWindow(), only used by the connection's own thread
 	SendBufProd, SendBufCons int
 	misbehave                int         // When it reaches 1000 witin one hour, ban it
 	misbehave_history        [][2]uint16 // [0] : time, [1] value added
