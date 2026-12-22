@@ -15,7 +15,6 @@ import (
 func openTestChain(t testing.TB) {
 	dir := t.TempDir() + string(os.PathSeparator)
 	common.GocoinHomeDir = dir
-	os.Mkdir(common.TempBlocksDir(), 0700)
 	g := btc.NewUint256FromString("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
 	common.BlockChain = chain.NewChainExt(dir, g, false, nil, &chain.BlockDBOpts{MaxCachedBlocks: 10})
 	t.Cleanup(common.BlockChain.Close)
@@ -82,8 +81,8 @@ func TestInvalidCachedBlock(t *testing.T) {
 	}
 }
 
-// TestDiskCache processes blocks that are cached on disk, with one of them being invalid.
-func TestDiskCache(t *testing.T) {
+// TestPackedCache processes blocks that are packed in the cache, with one of them being invalid.
+func TestPackedCache(t *testing.T) {
 	openTestChain(t)
 	const cnt, invalid = 30, 25
 	parent := common.BlockChain.LastBlock()
@@ -93,13 +92,8 @@ func TestDiskCache(t *testing.T) {
 			value++
 		}
 		bl := makeTestBlock(t, parent, value, byte(i))
-		fn := common.TempBlocksDir() + bl.Hash.String()
-		if er := os.WriteFile(fn, bl.Raw, 0600); er != nil {
-			t.Fatal(er)
-		}
-		os.WriteFile(fn+".hashes", bl.Txs[0].Hash.Hash[:], 0600)
 		rec := cacheTestBlock(bl)
-		rec.BlockExtraInfo = &btc.BlockExtraInfo{VerifyFlags: bl.VerifyFlags, Height: bl.Height}
+		rec.Packed = network.PackBlock(bl)
 		rec.Block = nil
 		parent = rec.BlockTreeNode
 	}
@@ -111,13 +105,5 @@ func TestDiskCache(t *testing.T) {
 	}
 	if network.CachedBlocksLen() != 0 {
 		t.Fatal("descendants of the invalid block still in the cache")
-	}
-	for i := 0; ; i++ { // some of the discarded ones may still be loading
-		if fs, _ := os.ReadDir(common.TempBlocksDir()); len(fs) == 0 {
-			break
-		} else if i == 100 {
-			t.Fatal("files left in the disk cache:", len(fs))
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }

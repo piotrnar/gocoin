@@ -287,96 +287,27 @@ func LocalAcceptBlock(newbl *network.BlockRcvd) (e error) {
 	return
 }
 
-func del_block_from_disk_cache(hash *btc.Uint256) {
-	tmpfn := common.TempBlocksDir() + hash.String()
-	os.Remove(tmpfn)
-	os.Remove(tmpfn + ".hashes")
-}
-
-func get_block_from_disk_cache(hash *btc.Uint256) (bl *btc.Block, e error) {
-	tmpfn := common.TempBlocksDir() + hash.String()
-	dat, e := os.ReadFile(tmpfn)
-	os.Remove(tmpfn)
-	if e != nil {
-		return
-	}
-	if bl, e = btc.NewBlock(dat); e != nil {
-		return
-	}
-	hashes, er := os.ReadFile(tmpfn + ".hashes")
-	os.Remove(tmpfn + ".hashes")
-	if er != nil {
-		fmt.Println("Error reading block data", er.Error())
-		// hashes not stored - calculate them in BuildTxList()
-		e = bl.BuildTxList()
-	} else {
-		// hashes stored - do not calculate them in BuildTxList()
-		if e = bl.BuildTxListExt(false); e != nil {
-			return
-		}
-		var expected_len int
-		for _, tx := range bl.Txs {
-			expected_len += 32
-			if tx.SegWit != nil {
-				expected_len += 32
-			}
-		}
-		if len(hashes) != expected_len {
-			// the file is incomplete (e.g. disk was full) - calculate the hashes after all
-			fmt.Println("Incorrect length of block's hashes file:", len(hashes), "/", expected_len)
-			bl.TotalInputs = 0 // BuildTxListExt() has already counted them
-			e = bl.BuildTxList()
-			return
-		}
-		// now restore hashes:
-		var offs int
-		for _, tx := range bl.Txs {
-			copy(tx.WTxID().Hash[:], hashes[offs:])
-			offs += 32
-			if tx.SegWit != nil {
-				copy(tx.Hash.Hash[:], hashes[offs:])
-				offs += 32
-			}
-		}
-	}
-	return
-}
-
-// load_block makes sure that the data of the given block is in memory. It also starts
-// loading the blocks that we will need next, so they are ready when we get to them.
-func load_block(newbl *network.BlockRcvd) {
+// unpack_block makes sure that the given block is unpacked. It also starts unpacking
+// the blocks that we will need next, so they are ready when we get to them.
+func unpack_block(newbl *network.BlockRcvd) {
 	if newbl.Block == nil {
-		var bl *btc.Block
 		if newbl.Preload != nil {
-			bl = <-newbl.Preload
+			newbl.Block = <-newbl.Preload
 			newbl.Preload = nil
 		} else {
-			var e error
-			if bl, e = get_block_from_disk_cache(newbl.BlockTreeNode.BlockHash); e != nil {
-				panic(e.Error())
-			}
+			newbl.Block = newbl.Packed.Unpack()
 		}
-		if bl == nil {
-			panic("Cannot load block " + newbl.BlockTreeNode.BlockHash.String() + " from the disk cache")
-		}
-		bl.BlockExtraInfo = *newbl.BlockExtraInfo
-		newbl.Block = bl
+		newbl.Packed = nil
 	}
 
 	network.CachedBlocksMutex.Lock()
 	for h := newbl.BlockTreeNode.Height + 1; h <= newbl.BlockTreeNode.Height+network.PreloadBlocks; h++ {
 		for _, rec := range network.CachedBlocksIdx[h] {
 			if rec.Block == nil && rec.Preload == nil {
-				rec.Preload = make(chan *btc.Block, 1)
-				go func(res chan *btc.Block, hash *btc.Uint256) {
-					bl, e := get_block_from_disk_cache(hash)
-					if e != nil {
-						// this is fine if the block has just been discarded
-						common.CountSafe("BlockPreloadError")
-						bl = nil
-					}
-					res <- bl // it never blocks
-				}(rec.Preload, rec.BlockTreeNode.BlockHash)
+				rec.Preload = make(chan *btc.Block, 1) // buffered, so the sender never blocks
+				go func(res chan *btc.Block, packed *network.PackedBlock) {
+					res <- packed.Unpack()
+				}(rec.Preload, rec.Packed)
 			}
 		}
 	}
@@ -439,9 +370,6 @@ not_found:
 
 	if CheckParentDiscarded(newbl.BlockTreeNode) {
 		common.CountSafe("DiscardCachedBlock")
-		if newbl.Block == nil {
-			del_block_from_disk_cache(newbl.BlockTreeNode.BlockHash)
-		}
 		network.CachedBlocksDel(newbl)
 		return network.CachedBlocksLen() > 0
 	}
@@ -454,7 +382,7 @@ not_found:
 	// found a suitable block
 	common.Busy()
 
-	load_block(newbl)
+	unpack_block(newbl)
 
 	// Remove it from the cache before accepting, because if the block is invalid,
 	// LocalAcceptBlock() discards it, along with all its descendants that we have cached.
@@ -504,9 +432,6 @@ func HandleNetBlock(newbl *network.BlockRcvd) {
 
 	if CheckParentDiscarded(newbl.BlockTreeNode) {
 		common.CountSafe("DiscardFreshBlockA")
-		if newbl.Block == nil {
-			del_block_from_disk_cache(newbl.BlockTreeNode.BlockHash)
-		}
 		retryCachedBlocks = network.CachedBlocksLen() > 0
 		return
 	}
@@ -518,7 +443,7 @@ func HandleNetBlock(newbl *network.BlockRcvd) {
 		return
 	}
 
-	load_block(newbl)
+	unpack_block(newbl)
 
 	common.Busy()
 	if e := LocalAcceptBlock(newbl); e != nil {
@@ -747,8 +672,7 @@ func main() {
 
 	host_init() // This will create the DB lock file and keep it open
 
-	os.RemoveAll(common.TempBlocksDir())
-	common.MkTempBlocksDir()
+	os.RemoveAll(common.GocoinHomeDir + "tmpblk") // the older versions might have left it, if not closed properly
 
 	if common.FLAG.UndoBlocks > 0 {
 		usif.Exit_now.Set()
@@ -1037,7 +961,6 @@ func main() {
 		}
 	}
 	sys.UnlockDatabaseDir()
-	os.RemoveAll(common.TempBlocksDir())
 
 	if usif.Restart.Get() {
 		exit_val = 66 // the deferred function will do the exit, after flushing the console

@@ -1,9 +1,11 @@
 package network
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -423,5 +425,70 @@ func TestCacheCounters(t *testing.T) {
 	CachedBlocksDel(rec)
 	if Fetch.CacheEmpty != 1 || Fetch.CacheStuck != 1 || !Fetch.LastCacheEmpty.IsZero() {
 		t.Fatal("wrong counters", Fetch.CacheEmpty, Fetch.CacheStuck)
+	}
+}
+
+// TestPackBlock checks that unpacking gives the same block, also if it has segwit transactions.
+func TestPackBlock(t *testing.T) {
+	txs := []*btc.Tx{testSegwitCoinbase(true, make([]byte, 32)), testCoinbase(1), testSegwitCoinbase(false, []byte{1, 2}, []byte{3})}
+	raw := append(make([]byte, 80), byte(len(txs)))
+	for _, tx := range txs {
+		raw = append(raw, tx.SerializeNew()...)
+	}
+	bl, er := btc.NewBlock(raw)
+	if er != nil {
+		t.Fatal(er)
+	}
+	if er = bl.BuildTxList(); er != nil {
+		t.Fatal(er)
+	}
+	bl.BlockExtraInfo = btc.BlockExtraInfo{VerifyFlags: 123, Height: 456}
+	if got := PackBlock(bl).Unpack(); !reflect.DeepEqual(got, bl) {
+		t.Fatalf("different block after unpacking\n%+v\n%+v", got, bl)
+	}
+}
+
+// TestPackReceived checks that only the blocks that will wait in the cache get packed.
+func TestPackReceived(t *testing.T) {
+	easyChain(t)
+	for len(NetBlocks) > 0 {
+		<-NetBlocks
+	}
+	var raws [][]byte
+	c := testPeer()
+	parent := common.BlockChain.LastBlock().BlockHash
+	for i := 0; i < 40; i++ {
+		cb := testCoinbase(0xffffffff)
+		cb.TxOut[0].Pk_script = make([]byte, 20e3)
+		cb.SetHash(cb.SerializeNew())
+		raw := easyBlock(cb)
+		copy(raw[4:36], parent.Hash[:])
+		binary.LittleEndian.PutUint32(raw[68:72], uint32(1300000000+600*i))
+		for !btc.CheckProofOfWork(btc.NewSha2Hash(raw[:80]), 0x207fffff) {
+			raw[76]++
+		}
+		if sta, _ := c.ProcessNewHeader(raw[:80]); sta != PH_STATUS_NEW {
+			t.Fatal("header not accepted", sta)
+		}
+		parent = btc.NewSha2Hash(raw[:80])
+		raws = append(raws, raw)
+	}
+	for _, x := range []struct {
+		height int
+		packed bool
+	}{{PreloadBlocks, false}, {PreloadBlocks + 1, true}, {20, true}, {35, false}} {
+		c.netBlockReceived(&BCmsg{pl: raws[x.height-1]})
+		if len(NetBlocks) != 1 {
+			t.Fatal("block not queued", x.height)
+		}
+		rec := <-NetBlocks
+		if (rec.Packed != nil) != x.packed || (rec.Block == nil) != x.packed || rec.Size != len(raws[x.height-1]) {
+			t.Fatal("block", x.height, "packed:", rec.Packed != nil, "size:", rec.Size)
+		}
+		if x.packed {
+			if bl := rec.Packed.Unpack(); bl.Height != uint32(x.height) || !bytes.Equal(bl.Raw, raws[x.height-1]) {
+				t.Fatal("wrong data in the packed block", x.height)
+			}
+		}
 	}
 }

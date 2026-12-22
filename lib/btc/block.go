@@ -19,7 +19,7 @@ type Block struct {
 	TotalInputs       int
 	BlockWeight       uint
 	Trusted           sys.SyncBool // if the block is trusted, we do not check signatures and some other things...
-	BlockExtraInfo                 // If we cache block on disk (between downloading and comitting), this data has to be preserved
+	BlockExtraInfo                 // If we cache block packed (between downloading and comitting), this data has to be preserved
 	LastKnownHeight   uint32
 	MedianPastTime    uint32 // Set in PreCheckBlock() .. last used in PostCheckBlock()
 }

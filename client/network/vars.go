@@ -2,7 +2,6 @@ package network
 
 import (
 	"fmt"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,9 +33,9 @@ type BlockRcvd struct {
 	*btc.Block
 	*chain.BlockTreeNode
 	*OneReceivedBlock
-	*btc.BlockExtraInfo
 	Size    int
-	Preload chan *btc.Block // if not nil, the block is being loaded from disk (only used by the main thread)
+	Packed  *PackedBlock    // used instead of Block, to save memory when the block is waiting in the cache
+	Preload chan *btc.Block // if not nil, Packed is being unpacked (only used by the main thread)
 }
 
 const (
@@ -53,7 +52,7 @@ const (
 	// another peer for a block that is already being downloaded (see blockOverdueTime).
 	BlockOverdueAfter = 5 * time.Second
 
-	// PreloadBlocks is how many of the next blocks we want to have in memory, when they are cached on disk.
+	// PreloadBlocks is how many of the next blocks we want to have unpacked, so the main thread does not wait for them.
 	PreloadBlocks = 8
 )
 
@@ -235,13 +234,6 @@ func CachedBlocksAvgSize() (size int) {
 	return
 }
 
-// delBlockFromDiskCache removes the block's data that we stored in the temp folder.
-func delBlockFromDiskCache(hash *btc.Uint256) {
-	tmpfn := common.TempBlocksDir() + hash.String()
-	os.Remove(tmpfn)
-	os.Remove(tmpfn + ".hashes")
-}
-
 // DiscardBlock marks the given block, and all of its descendants, as not to be
 // fetched. Set invalid to true only if the block has actually failed verification -
 // see the comment at DiscardedBlocks. The tree nodes are left in place - see
@@ -287,9 +279,6 @@ func discardBlock(n *chain.BlockTreeNode, invalid bool) {
 	if cl, ok := CachedBlocksIdx[n.Height]; ok {
 		for _, clb := range cl {
 			if clb.BlockTreeNode == n {
-				if clb.Block == nil {
-					delBlockFromDiskCache(n.BlockHash)
-				}
 				cachedBlocksDel(clb)
 				common.CountSafe("BlockDiscardCach")
 				break

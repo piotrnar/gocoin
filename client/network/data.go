@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"time"
 
@@ -131,39 +130,58 @@ func (c *OneConnection) netBlockReceived(cmd *BCmsg) {
 	// This takes a while, so never do it with MutexRcv locked
 	er := common.BlockChain.PostCheckBlock(bl)
 
-	b2g, orb, store_on_disk := c.netBlockCheckIn(bl, er)
+	b2g, orb, pack := c.netBlockCheckIn(bl, er)
 	if b2g == nil {
 		return
 	}
 
-	var bei *btc.BlockExtraInfo
+	newbl := &BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode,
+		OneReceivedBlock: orb, Size: len(b2g.Block.Raw)}
+	if pack {
+		newbl.Packed = PackBlock(b2g.Block)
+		newbl.Block = nil
+		b2g.Block = nil
+	}
+	queueNewBlock(newbl)
+}
 
-	size := len(b2g.Block.Raw)
-	if store_on_disk {
-		fname := common.TempBlocksDir() + hash.String()
-		if e := os.WriteFile(fname, b2g.Block.Raw, 0600); e == nil {
-			buf := make([]byte, 0, 64*len(b2g.Block.Txs))
-			for _, tx := range b2g.Block.Txs {
-				buf = append(buf, tx.WTxID().Hash[:]...)
-				if tx.SegWit != nil { // if segwit was nil, the previous append already did this hash
-					buf = append(buf, tx.Hash.Hash[:]...)
-				}
-			}
-			if e = os.WriteFile(fname+".hashes", buf, 0600); e != nil {
-				// do not leave incomplete file - without it the hashes will get re-calculated
-				fmt.Println("write tmp block hashes:", e.Error())
-				os.Remove(fname + ".hashes")
-			}
-			bei = new(btc.BlockExtraInfo)
-			*bei = b2g.Block.BlockExtraInfo
-			b2g.Block = nil
-		} else {
-			fmt.Println("write tmp block data:", e.Error())
+// PackedBlock holds a block without its parsed transactions, which would take more
+// than twice as much memory as the raw data.
+type PackedBlock struct {
+	raw    []byte
+	hashes []byte // the transactions' hashes, so we do not need to calculate them again
+	btc.BlockExtraInfo
+}
+
+func PackBlock(bl *btc.Block) *PackedBlock {
+	hashes := make([]byte, 0, 64*len(bl.Txs))
+	for _, tx := range bl.Txs {
+		hashes = append(hashes, tx.WTxID().Hash[:]...)
+		if tx.SegWit != nil { // if segwit was nil, the previous append already did this hash
+			hashes = append(hashes, tx.Hash.Hash[:]...)
 		}
 	}
+	return &PackedBlock{raw: bl.Raw, hashes: hashes, BlockExtraInfo: bl.BlockExtraInfo}
+}
 
-	queueNewBlock(&BlockRcvd{Conn: c, Block: b2g.Block, BlockTreeNode: b2g.BlockTreeNode,
-		OneReceivedBlock: orb, BlockExtraInfo: bei, Size: size})
+// Unpack re-creates the block. Since it had been parsed before, it cannot fail.
+func (p *PackedBlock) Unpack() *btc.Block {
+	bl, e := btc.NewBlock(p.raw)
+	if e == nil {
+		e = bl.BuildTxListExt(false) // do not calculate the hashes
+	}
+	if e != nil {
+		panic(e.Error())
+	}
+	hashes := p.hashes
+	for _, tx := range bl.Txs {
+		hashes = hashes[copy(tx.WTxID().Hash[:], hashes):]
+		if tx.SegWit != nil {
+			hashes = hashes[copy(tx.Hash.Hash[:], hashes):]
+		}
+	}
+	bl.BlockExtraInfo = p.BlockExtraInfo
+	return bl
 }
 
 // netBlockPrepare finds out whether we want the received block.
@@ -236,7 +254,7 @@ func (c *OneConnection) blockAlreadyReceived(idx btc.BIDX, size int) bool {
 // It returns nil b2g, if the block is not to be queued.
 // MutexRcv is released with defer, because the block's data comes from the peer and
 // Run() recovers from panics - MutexRcv left locked would hang the entire node.
-func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockToGet, orb *OneReceivedBlock, store_on_disk bool) {
+func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockToGet, orb *OneReceivedBlock, pack bool) {
 	hash := bl.Hash
 	idx := hash.BIdx()
 
@@ -312,8 +330,8 @@ func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockT
 	ReceivedBlocks[idx] = orb
 	DelB2G(idx) //remove it from BlocksToGet if no more pending downloads
 
-	store_on_disk = len(BlocksToGet) > 10 && common.Get(&common.CFG.Memory.CacheOnDisk) &&
-		len(b2g.Block.Raw) > 16*1024 && LastCommitedHeader.Height > b2g.BlockTreeNode.Height+10 &&
+	pack = len(BlocksToGet) > 10 && len(b2g.Block.Raw) > 16*1024 &&
+		LastCommitedHeader.Height > b2g.BlockTreeNode.Height+10 &&
 		b2g.BlockTreeNode.Height > common.Last.BlockHeight()+PreloadBlocks // no point if we need it right away
 	return
 }

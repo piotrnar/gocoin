@@ -594,7 +594,7 @@ func redo_block(par string) {
 	// of NetBlocks, so a blocking send would hang it if the channel was full.
 	select {
 	case network.NetBlocks <- &network.BlockRcvd{Conn: nil, Block: bl, BlockTreeNode: nxt,
-		OneReceivedBlock: rb, BlockExtraInfo: nil}:
+		OneReceivedBlock: rb}:
 	default:
 		network.MutexRcv.Lock()
 		if had_rb {

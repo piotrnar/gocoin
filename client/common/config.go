@@ -101,7 +101,6 @@ var (
 			MemoryLimitMB        uint32
 			UseGoHeap            bool // Use Go Heap and Garbage Collector for UTXO records
 			MaxCachedBlks        uint32
-			CacheOnDisk          bool
 			SyncCacheSize        uint32 // When syncing chain, prebuffer up to this MB of bocks data
 			MaxDataFileMB        uint   // 0 for unlimited size
 			DataFilesKeep        uint32 // 0 for all
@@ -209,8 +208,7 @@ func InitConfig() {
 
 	CFG.Memory.GCPercTrshold = 30 // 30% (To save mem)
 	CFG.Memory.MaxCachedBlks = 200
-	CFG.Memory.CacheOnDisk = true
-	CFG.Memory.SyncCacheSize = 500
+	CFG.Memory.SyncCacheSize = 1000
 	CFG.Memory.MaxDataFileMB = 1000 // max 1GB per single data file
 	CFG.Memory.CompressBlockDB = true
 
@@ -461,11 +459,7 @@ func Reset() {
 	if CFG.Memory.SyncCacheSize < 100 {
 		CFG.Memory.SyncCacheSize = 100
 	}
-	if CFG.Memory.CacheOnDisk {
-		SyncMaxCacheBytes.Store(int(CFG.Memory.SyncCacheSize) << 22) // 4x bigger cache if on disk (500MB -> 2GB)
-	} else {
-		SyncMaxCacheBytes.Store(int(CFG.Memory.SyncCacheSize) << 20)
-	}
+	SyncMaxCacheBytes.Store(int(CFG.Memory.SyncCacheSize) << 20)
 
 	if CFG.Stat.NoCounters {
 		if !NoCounters.Get() {
@@ -511,8 +505,6 @@ func Reset() {
 	if CFG.Net.BindToIF == "" {
 		CFG.Net.BindToIF = "0.0.0.0"
 	}
-
-	MkTempBlocksDir()
 
 	ReloadMiners()
 
@@ -562,13 +554,6 @@ func UpdateMemoryLimit() {
 	} else if !defaultMemoryLimitSet {
 		debug.SetMemoryLimit(defaultMemoryLimit)
 		defaultMemoryLimitSet = true
-	}
-}
-
-func MkTempBlocksDir() {
-	// no point doing it before GocoinHomeDir is set in host_init()
-	if CFG.Memory.CacheOnDisk && GocoinHomeDir != "" {
-		os.Mkdir(TempBlocksDir(), 0700)
 	}
 }
 
@@ -684,10 +669,6 @@ func IsListenTCP() (res bool) {
 
 func MaxMempoolSize() uint64 {
 	return atomic.LoadUint64(&maxMempoolSizeBytes)
-}
-
-func TempBlocksDir() string {
-	return GocoinHomeDir + "tmpblk" + string(os.PathSeparator)
 }
 
 func GetExternalIp() (res string) {
