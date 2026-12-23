@@ -522,6 +522,8 @@ func (db *BlockDB) Close() {
 	db.blockindx.Close()
 }
 
+var compressedBufs = sync.Pool{New: func() any { return new([]byte) }}
+
 func (db *BlockDB) BlockGetInternal(hash *btc.Uint256, do_not_cache bool) (cacherec *BlckCachRec, trusted bool, e error) {
 	db.mutex.Lock()
 	rec, ok := db.blockIndex[hash.BIdx()]
@@ -555,7 +557,18 @@ func (db *BlockDB) BlockGetInternal(hash *btc.Uint256, do_not_cache bool) (cache
 		return
 	}
 
-	bl := make([]byte, rec.blen)
+	var bl []byte
+	if rec.compressed {
+		// this buffer is only needed until the data gets decompressed, so re-use it
+		buf := compressedBufs.Get().(*[]byte)
+		defer compressedBufs.Put(buf)
+		if cap(*buf) < int(rec.blen) {
+			*buf = make([]byte, rec.blen, rec.blen+rec.blen/4)
+		}
+		bl = (*buf)[:rec.blen]
+	} else {
+		bl = make([]byte, rec.blen)
+	}
 
 	db.disk_access.Lock()
 

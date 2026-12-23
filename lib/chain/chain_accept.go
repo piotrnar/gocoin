@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/sys"
 	"github.com/piotrnar/gocoin/lib/script"
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
@@ -21,7 +23,6 @@ func (ch *Chain) ProcessBlockTransactions(bl *btc.Block, height, lknown uint32) 
 	changes = new(utxo.BlockChanges)
 	changes.Height = height
 	changes.LastKnownHeight = lknown
-	changes.DeledTxs = make(map[[32]byte][]bool, bl.TotalInputs)
 	sigopscost, e = ch.commitTxs(bl, changes)
 	return
 }
@@ -137,58 +138,309 @@ func (ch *Chain) enforceBIP30(height uint32, hash *btc.Uint256) bool {
 	return true
 }
 
-// getUnspents returns the unspent outputs for all the inputs of the given transactions, in the
-// same order, with nil for the ones that are not in the UTXO db. Most of the time needed to find
-// a record is waiting for the memory, so big blocks are split between parallel tasks.
-func (ch *Chain) getUnspents(txs []*btc.Tx, inputs_cnt int) (res []*btc.TxOut) {
-	const min_inputs_per_task = 128
-	const inputs_at_once = 32
+// blockTx has the sums calculated for a block's transaction
+type blockTx struct {
+	outs_sum uint64        // total value of the outputs
+	ins_sum  atomic.Uint64 // total value of the inputs
+	ins_left atomic.Int32  // number of the inputs not processed yet
+}
 
-	inps := make([]*btc.TxPrevOut, 0, inputs_cnt)
-	for _, tx := range txs {
-		for j := range tx.TxIn {
-			inps = append(inps, &tx.TxIn[j].Input)
+// blockInput is an input of a block's transaction
+type blockInput struct {
+	in     *btc.TxIn
+	out    *btc.TxOut // the output that it spends
+	db_out btc.TxOut  // out points here, if the output comes from the UTXO db
+}
+
+// spentRecs collects the UTXO records spent by the block (with the keys starting from specific bytes)
+type spentRecs struct {
+	sync.Mutex
+	list  []utxo.SpentRec
+	index map[utxo.UtxoKeyType]int // position in the list
+	outs  []bool                   // SpentRec.Outs of the new records are cut out from here
+	round uint64                   // the content is outdated if different from commitBuffers.round
+	_     [40]byte                 // keep each mutex in a different line of the CPU's cache
+}
+
+// commitBuffers are re-used by commitTxs() for each block, as allocating them every time is slow
+type commitBuffers struct {
+	txs        []blockTx
+	inputs     []blockInput
+	spent_outs []uint32 // for each of the block's outputs: 1 if already spent
+	spent_recs [64]spentRecs
+	spent_list []utxo.SpentRec // content of all the spent_recs
+	round      uint64          // increased for each block
+
+	mutex   sync.Mutex // for the fields below
+	err     error      // the problem found with the transactions
+	err_idx int        // index of the (first) transaction that caused it
+
+	ins_sum, outs_sum atomic.Uint64 // of the entire block, without the coinbase's input
+	sigops            atomic.Uint32
+}
+
+// setError sets the error to be returned for the block, unless there already is one from an earlier transaction
+func (buf *commitBuffers) setError(tx_idx int, er error) {
+	buf.mutex.Lock()
+	if buf.err == nil || tx_idx < buf.err_idx {
+		buf.err, buf.err_idx = er, tx_idx
+	}
+	buf.mutex.Unlock()
+}
+
+// checkOutputs sums up the values of the transaction's outputs and counts their sigops
+func checkOutputs(tx *btc.Tx) (sum uint64, sigops uint32, er error) {
+	for _, out := range tx.TxOut {
+		sigops += uint32(btc.WITNESS_SCALE_FACTOR * btc.GetSigOpCount(out.Pk_script, false))
+		// Make sure the sum cannot wrap around. This is also enforced by
+		// CheckTransaction(), but that one is skipped for trusted blocks.
+		if out.Value > btc.MAX_MONEY {
+			er = errors.New("commitTxs(): txout.Value too high - RPC_Result:bad-txns-vout-toolarge")
+			return
+		}
+		sum += out.Value
+		if sum > btc.MAX_MONEY {
+			er = errors.New("commitTxs(): txout total too high - RPC_Result:bad-txns-txouttotal-toolarge")
+			return
 		}
 	}
-	res = make([]*btc.TxOut, len(inps))
+	return
+}
 
-	var next atomic.Int64
-	do_some := func() {
-		for {
-			end := int(next.Add(inputs_at_once))
-			offs := end - inputs_at_once
-			if offs >= len(inps) {
+// resize returns a slice of the given length, using the memory of the old one if possible.
+// The content of the returned slice is undefined.
+func resize[T any](old []T, le int) []T {
+	if cap(old) < le {
+		return make([]T, le, le+le/4)
+	}
+	return old[:le]
+}
+
+// findInput finds the output spent by the given input
+func (ch *Chain) findInput(bl *btc.Block, tx_idx, idx int, height uint32) error {
+	buf := &ch.commit_buf
+	in := &buf.inputs[idx].in.Input
+	out := &buf.inputs[idx].db_out
+
+	// First check if it comes from one of the preceding transactions of this block
+	if src, ok := bl.TxIndex.ByHash[in.Hash]; ok && src < tx_idx {
+		if int64(in.Vout) >= int64(len(bl.Txs[src].TxOut)) {
+			fmt.Println("Vout too big", len(bl.Txs[src].TxOut), in.String())
+			return errors.New("vout too big")
+		}
+		if src == 0 {
+			return errors.New("Cannot spend block's own coinbase in TxID: " + btc.NewUint256(in.Hash[:]).String())
+		}
+		if !atomic.CompareAndSwapUint32(&buf.spent_outs[bl.TxIndex.OutsBefore[src]+int(in.Vout)], 0, 1) {
+			fmt.Println("Vout already spent", in.String())
+			return errors.New("vout already spent")
+		}
+		buf.inputs[idx].out = bl.Txs[src].TxOut[in.Vout]
+		return nil
+	}
+
+	if !ch.Unspent.UnspentGetTo(in, out) {
+		return errors.New("Unknown input TxID: " + btc.NewUint256(in.Hash[:]).String())
+	}
+	buf.inputs[idx].out = out
+	if out.WasCoinbase && height-out.BlockHeight < COINBASE_MATURITY {
+		return errors.New("Trying to spend prematured coinbase: " + btc.NewUint256(in.Hash[:]).String())
+	}
+	if !buf.spent_recs[int(in.Hash[0])%len(buf.spent_recs)].add(buf.round, in, out) {
+		fmt.Println("txin", in.String(), "already spent in this block")
+		return errors.New("double spend inside the block")
+	}
+	return nil
+}
+
+// add marks the given output from the UTXO db as spent. Returns false if it was spent already.
+func (sr *spentRecs) add(round uint64, in *btc.TxPrevOut, out *btc.TxOut) bool {
+	key := utxo.UtxoKeyType(in.Hash[:utxo.UtxoIdxLen])
+	outs_cnt := int(out.VoutCount)
+
+	sr.Lock()
+	defer sr.Unlock()
+	if sr.round != round {
+		if sr.round = round; sr.index == nil {
+			sr.index = make(map[utxo.UtxoKeyType]int)
+		}
+		clear(sr.index)
+		sr.list = sr.list[:0]
+	}
+	idx, ok := sr.index[key]
+	if !ok {
+		if len(sr.outs) < outs_cnt {
+			sr.outs = make([]bool, max(1024, outs_cnt))
+		}
+		idx = len(sr.list)
+		sr.index[key] = idx
+		sr.list = append(sr.list, utxo.SpentRec{Key: key, Outs: sr.outs[:outs_cnt:outs_cnt]})
+		sr.outs = sr.outs[outs_cnt:]
+	}
+	spent := &sr.list[idx].Outs[in.Vout]
+	if *spent {
+		return false
+	}
+	*spent = true
+	return true
+}
+
+// checkTxs finds all the outputs spent by the block and does all the checks of its transactions,
+// except from verifying the scripts and the things that are not checked for trusted blocks.
+// Big blocks are split between parallel tasks, as most of the time needed to find a record in
+// the UTXO db is waiting for the memory. For the same reason, this is the only place that goes
+// through all the inputs and outputs (when the block is trusted). It fills ch.commit_buf.
+func (ch *Chain) checkTxs(bl *btc.Block, height uint32) error {
+	buf := &ch.commit_buf
+
+	if bl.TxIndex == nil {
+		bl.BuildTxIndex()
+	}
+	ins_before := bl.TxIndex.InsBefore
+	ins_cnt, outs_cnt := ins_before[len(bl.Txs)], bl.TxIndex.OutsBefore[len(bl.Txs)]
+
+	buf.txs = resize(buf.txs, len(bl.Txs))
+	buf.inputs = resize(buf.inputs, ins_cnt)
+	buf.spent_outs = resize(buf.spent_outs, outs_cnt)
+	clear(buf.spent_outs)
+	buf.round++
+	for i := range buf.txs {
+		ins := ins_before[i+1] - ins_before[i]
+		buf.txs[i].ins_sum.Store(0)
+		buf.txs[i].ins_left.Store(int32(ins))
+		if i > 0 && ins == 0 {
+			return errors.New("commitTxs(): vin empty - RPC_Result:bad-txns-vin-empty")
+		}
+	}
+
+	coinbase := bl.Txs[0]
+	coinbase.AllocVerVars()
+	outs_sum, sigops, er := checkOutputs(coinbase)
+	sigops += uint32(btc.WITNESS_SCALE_FACTOR * btc.GetSigOpCount(coinbase.TxIn[0].ScriptSig, false))
+	buf.err, buf.err_idx = er, 0
+	buf.ins_sum.Store(0)
+	buf.outs_sum.Store(outs_sum)
+	buf.sigops.Store(sigops)
+
+	sys.Parallel(ins_cnt, 32, 128, func(from, to int) {
+		var all_ins, all_outs uint64
+		var all_sigops uint32
+
+		// start from the transaction that the first input belongs to
+		tx_idx := sort.Search(len(bl.Txs), func(i int) bool { return ins_before[i+1] > from })
+		for i := from; i < to; tx_idx++ {
+			tx := bl.Txs[tx_idx]
+			info := &buf.txs[tx_idx]
+			first := i
+			if i == ins_before[tx_idx] { // whoever does the first input, does also the outputs
+				tx.AllocVerVars()
+				sum, sigops, er := checkOutputs(tx)
+				if er != nil {
+					buf.setError(tx_idx, er)
+					return
+				}
+				info.outs_sum = sum
+				all_sigops += sigops
+			}
+
+			var sum uint64
+			for ; i < to && i < ins_before[tx_idx+1]; i++ {
+				idx := i - ins_before[tx_idx]
+				in := tx.TxIn[idx]
+				buf.inputs[i].in = in
+				if er := ch.findInput(bl, tx_idx, i, height); er != nil {
+					buf.setError(tx_idx, er)
+					return
+				}
+
+				out := buf.inputs[i].out
+				sum += out.Value
+				all_sigops += uint32(btc.WITNESS_SCALE_FACTOR * btc.GetSigOpCount(in.ScriptSig, false))
+				if (bl.VerifyFlags&script.VER_P2SH) != 0 && btc.IsP2SH(out.Pk_script) {
+					all_sigops += uint32(btc.WITNESS_SCALE_FACTOR * btc.GetP2SHSigOpCount(in.ScriptSig))
+				}
+				if (bl.VerifyFlags & script.VER_WITNESS) != 0 {
+					all_sigops += uint32(tx.CountWitnessSigOps(idx, out.Pk_script))
+				}
+			}
+			info.ins_sum.Add(sum)
+			if info.ins_left.Add(int32(first-i)) != 0 {
+				continue // some other task is still working on this transaction, so it will finish it
+			}
+			sum = info.ins_sum.Load() // only now it is complete
+
+			if sum > btc.MAX_MONEY {
+				buf.setError(tx_idx, errors.New("commitTxs(): input values out of range - RPC_Result:bad-txns-inputvalues-outofrange"))
 				return
 			}
-			for i := offs; i < min(end, len(inps)); i++ {
-				res[i] = ch.Unspent.UnspentGet(inps[i])
+			if info.outs_sum > sum {
+				buf.setError(tx_idx, fmt.Errorf("more spent (%.8f) than at the input (%.8f) in TX %s",
+					float64(info.outs_sum)/1e8, float64(sum)/1e8, tx.Hash.String()))
+				return
 			}
+			tx.CalculatedFee = sum - info.outs_sum
+			all_ins += sum
+			all_outs += info.outs_sum
+		}
+
+		buf.sigops.Add(all_sigops)
+		if buf.ins_sum.Add(all_ins) > btc.MAX_MONEY || buf.outs_sum.Add(all_outs) > btc.MAX_MONEY {
+			buf.setError(len(bl.Txs), errors.New("commitTxs(): block values out of range - RPC_Result:bad-txns-inputvalues-outofrange"))
+		}
+	})
+	return buf.err
+}
+
+// setSpent fills changes.DeledTxs (and changes.UndoData, if needed) after checkTxs() has succeeded
+func (buf *commitBuffers) setSpent(changes *utxo.BlockChanges) {
+	list := buf.spent_list[:0]
+	for i := range buf.spent_recs {
+		if sr := &buf.spent_recs[i]; sr.round == buf.round {
+			list = append(list, sr.list...)
 		}
 	}
+	buf.spent_list, changes.DeledTxs = list, list
 
-	var wg sync.WaitGroup
-	for tasks := min(runtime.GOMAXPROCS(0), len(inps)/min_inputs_per_task); tasks > 1; tasks-- {
-		wg.Add(1)
-		go func() {
-			do_some()
-			wg.Done()
-		}()
+	if changes.UndoData == nil {
+		return
 	}
-	do_some() // this goroutine is one of the tasks
-	wg.Wait()
+	for i := range buf.inputs {
+		in, out := &buf.inputs[i].in.Input, buf.inputs[i].out
+		if out != &buf.inputs[i].db_out {
+			continue // comes from the same block
+		}
+		urec := changes.UndoData[in.Hash]
+		if urec == nil {
+			urec = &utxo.UtxoRec{TxID: in.Hash, Coinbase: out.WasCoinbase, InBlock: out.BlockHeight}
+			urec.Outs = make([]*utxo.UtxoTxOut, out.VoutCount)
+			changes.UndoData[in.Hash] = urec
+		}
+		urec.Outs[in.Vout] = &utxo.UtxoTxOut{Value: out.Value, PKScr: slices.Clone(out.Pk_script)}
+	}
+}
+
+// getUtxoRec fills the record to be added to the UTXO db for the given transaction.
+// Returns false if all its outputs have already been spent.
+func getUtxoRec(tx *btc.Tx, spent []uint32, height uint32, rec *utxo.UtxoRec) (any_out bool) {
+	for i, out := range tx.TxOut {
+		if spent[i] != 0 {
+			continue
+		}
+		if !any_out {
+			any_out = true
+			rec.TxID, rec.Coinbase, rec.InBlock = tx.Hash.Hash, out.WasCoinbase, height
+			rec.Reset(len(tx.TxOut))
+		}
+		rec.SetOut(i, out.Value, out.Pk_script)
+	}
 	return
 }
 
 // commitTxs is ususually the most time consuming process when applying a new block.
 func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscost uint32, e error) {
-	sumblockin := btc.GetBlockReward(changes.Height)
-	var txoutsum, txinsum, sumblockout uint64
-
 	if changes.Height+ch.Unspent.UnwindBufLen >= changes.LastKnownHeight {
 		changes.UndoData = make(map[[32]byte]*utxo.UtxoRec)
 	}
-
-	blUnsp := make(map[[32]byte][]*btc.TxOut, len(bl.Txs))
 
 	var seq_locks seqLocks
 	check_seq_locks := (bl.VerifyFlags & script.VER_CSV) != 0
@@ -218,17 +470,12 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 		}
 	}()
 
-	// The UTXO db does not change until the block is commited, so get all the inputs at once
-	unspents := ch.getUnspents(bl.Txs[1:], bl.TotalInputs)
-
-	for i, tx := range bl.Txs {
-		tx.AllocVerVars()
-		txoutsum, txinsum = 0, 0
-
-		sigopscost += uint32(btc.WITNESS_SCALE_FACTOR * tx.GetLegacySigOpCount())
-
-		// BIP30 - do not allow overwriting of a transaction that still has unspent outputs
-		if check_bip30 && ch.Unspent.TxPresent(&tx.Hash) {
+	// BIP30 - do not allow overwriting of a transaction that still has unspent outputs
+	if check_bip30 {
+		for _, tx := range bl.Txs {
+			if !ch.Unspent.TxPresent(&tx.Hash) {
+				continue
+			}
 			po := btc.TxPrevOut{Hash: tx.Hash.Hash}
 			for j := range tx.TxOut {
 				// satoshi's client does not keep unspendable outputs in its UTXO set, so skip them
@@ -241,117 +488,47 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 				}
 			}
 		}
+	}
 
-		// Check each tx for a valid input, except from the first one
-		if i > 0 {
-			tx_trusted := bl.Trusted.Get()
+	// The UTXO db does not change until the block is commited, so get all the inputs at once
+	if e = ch.checkTxs(bl, changes.Height); e != nil {
+		return
+	}
+	buf := &ch.commit_buf
+	sigopscost = buf.sigops.Load()
+
+	buf.setSpent(changes)
+
+	// For coinbase tx we need to check (like satoshi) whether the script size is between 2 and 100 bytes
+	// (Previously we made sure in CheckBlock() that this was a coinbase type tx)
+	if le := len(bl.Txs[0].TxIn[0].ScriptSig); le < 2 || le > 100 {
+		e = errors.New(fmt.Sprint("Coinbase script has a wrong length ", le))
+		return
+	}
+
+	if !bl.Trusted.Get() {
+		for i, tx := range bl.Txs[1:] {
+			tx_trusted := TrustedTxChecker != nil && TrustedTxChecker(tx)
 			if !tx_trusted {
-				if TrustedTxChecker != nil && TrustedTxChecker(tx) {
-					tx_trusted = true
-				} else {
-					tx.Spent_outputs = make([]*btc.TxOut, len(tx.TxIn))
-				}
+				tx.Spent_outputs = make([]*btc.TxOut, len(tx.TxIn))
 			}
 
-			// first collect all the inputs, their amounts and spend scripts
-			for j := range tx.TxIn {
-				var coin_height uint32
-				inp := &tx.TxIn[j].Input
-				spent_map, was_spent := changes.DeledTxs[inp.Hash]
-				if was_spent {
-					if int(inp.Vout) >= len(spent_map) {
-						fmt.Println("txin", inp.String(), "did not have vout", inp.Vout)
-						e = errors.New("tx VOut too big")
-						return
-					}
-
-					if spent_map[inp.Vout] {
-						fmt.Println("txin", inp.String(), "already spent in this block")
-						e = errors.New("double spend inside the block")
-						return
-					}
-				}
-				tout := unspents[0]
-				unspents = unspents[1:]
-				if tout == nil {
-					t, ok := blUnsp[inp.Hash]
-					if !ok {
-						e = errors.New("Unknown input TxID: " + btc.NewUint256(inp.Hash[:]).String())
-						return
-					}
-
-					if inp.Vout >= uint32(len(t)) {
-						fmt.Println("Vout too big", len(t), inp.String())
-						e = errors.New("vout too big")
-						return
-					}
-
-					if t[inp.Vout] == nil {
-						fmt.Println("Vout already spent", inp.String())
-						e = errors.New("vout already spent")
-						return
-					}
-
-					if t[inp.Vout].WasCoinbase {
-						e = errors.New("Cannot spend block's own coinbase in TxID: " + btc.NewUint256(inp.Hash[:]).String())
-						return
-					}
-
-					tout = t[inp.Vout]
-					t[inp.Vout] = nil // and now mark it as spent:
-					coin_height = changes.Height
-				} else {
-					if tout.WasCoinbase && changes.Height-tout.BlockHeight < COINBASE_MATURITY {
-						e = errors.New("Trying to spend prematured coinbase: " + btc.NewUint256(inp.Hash[:]).String())
-						return
-					}
-					// it is confirmed already so delete it later
-					if !was_spent {
-						spent_map = make([]bool, tout.VoutCount)
-						changes.DeledTxs[inp.Hash] = spent_map
-					}
-					spent_map[inp.Vout] = true
-					coin_height = tout.BlockHeight
-
-					if changes.UndoData != nil {
-						var urec *utxo.UtxoRec
-						urec = changes.UndoData[inp.Hash]
-						if urec == nil {
-							urec = new(utxo.UtxoRec)
-							urec.TxID = inp.Hash
-							urec.Coinbase = tout.WasCoinbase
-							urec.InBlock = tout.BlockHeight
-							urec.Outs = make([]*utxo.UtxoTxOut, tout.VoutCount)
-							changes.UndoData[inp.Hash] = urec
-						}
-						tmp := new(utxo.UtxoTxOut)
-						tmp.Value = tout.Value
-						tmp.PKScr = make([]byte, len(tout.Pk_script))
-						copy(tmp.PKScr, tout.Pk_script)
-						urec.Outs[inp.Vout] = tmp
-					}
-				}
-
+			// first collect all the inputs
+			first_in := bl.TxIndex.InsBefore[i+1]
+			for j, in := range tx.TxIn {
+				inp := &buf.inputs[first_in+j]
 				if !tx_trusted {
-					tx.Spent_outputs[j] = tout
+					tx.Spent_outputs[j] = inp.out
 				}
 
 				// BIP68 - relative lock-time of version 2 (or higher) transactions
 				if check_seq_locks && tx.Version >= 2 {
-					seq_locks.add(tx.TxIn[j].Sequence, coin_height)
-				}
-
-				if (bl.VerifyFlags & script.VER_P2SH) != 0 {
-					if btc.IsP2SH(tout.Pk_script) {
-						sigopscost += uint32(btc.WITNESS_SCALE_FACTOR * btc.GetP2SHSigOpCount(tx.TxIn[j].ScriptSig))
+					coin_height := changes.Height
+					if inp.out == &inp.db_out {
+						coin_height = inp.out.BlockHeight
 					}
+					seq_locks.add(in.Sequence, coin_height)
 				}
-
-				if (bl.VerifyFlags & script.VER_WITNESS) != 0 {
-					sigopscost += uint32(tx.CountWitnessSigOps(j, tout.Pk_script))
-				}
-
-				txinsum += tout.Value
 			}
 
 			// second, verify the scrips:
@@ -378,57 +555,8 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 					ver_jobs <- verJob{tx: tx, idx: j}
 				}
 			}
-		} else {
-			// For coinbase tx we need to check (like satoshi) whether the script size is between 2 and 100 bytes
-			// (Previously we made sure in CheckBlock() that this was a coinbase type tx)
-			if len(tx.TxIn[0].ScriptSig) < 2 || len(tx.TxIn[0].ScriptSig) > 100 {
-				e = errors.New(fmt.Sprint("Coinbase script has a wrong length ", len(tx.TxIn[0].ScriptSig)))
-				return
-			}
 		}
 
-		// Make sure the sums cannot wrap around. This is also enforced by
-		// CheckTransaction(), but that one is skipped for trusted blocks.
-		if txinsum > btc.MAX_MONEY {
-			e = errors.New("commitTxs(): input values out of range - RPC_Result:bad-txns-inputvalues-outofrange")
-			return
-		}
-		sumblockin += txinsum
-
-		for j := range tx.TxOut {
-			if tx.TxOut[j].Value > btc.MAX_MONEY {
-				e = errors.New("commitTxs(): txout.Value too high - RPC_Result:bad-txns-vout-toolarge")
-				return
-			}
-			txoutsum += tx.TxOut[j].Value
-			if txoutsum > btc.MAX_MONEY {
-				e = errors.New("commitTxs(): txout total too high - RPC_Result:bad-txns-txouttotal-toolarge")
-				return
-			}
-		}
-		sumblockout += txoutsum
-
-		if sumblockin > btc.MAX_MONEY || sumblockout > btc.MAX_MONEY {
-			e = errors.New("commitTxs(): block values out of range - RPC_Result:bad-txns-inputvalues-outofrange")
-			return
-		}
-
-		if i > 0 {
-			tx.CalculatedFee = txinsum - txoutsum
-			if txoutsum > txinsum {
-				e = fmt.Errorf("more spent (%.8f) than at the input (%.8f) in TX %s",
-					float64(txoutsum)/1e8, float64(txinsum)/1e8, tx.Hash.String())
-				return
-			}
-		}
-
-		// Add each tx outs from the currently executed TX to the temporary pool
-		// Clone required as signature verification goroutines access this data
-		// concurrently while main thread marks outputs spent (t[inp.Vout] = nil)
-		blUnsp[tx.Hash.Hash] = slices.Clone(tx.TxOut)
-	}
-
-	if !bl.Trusted.Get() {
 		wait4compl = false
 		wg.Wait()
 		if ver_err_cnt > 0 {
@@ -443,6 +571,7 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 		}
 	}
 
+	sumblockin, sumblockout := buf.ins_sum.Load()+btc.GetBlockReward(changes.Height), buf.outs_sum.Load()
 	if sumblockin < sumblockout { // could do it only for non-trusted blocks but this check is cheap
 		e = fmt.Errorf("out:%d > in:%d", sumblockout, sumblockin)
 		return
@@ -455,25 +584,9 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 		return
 	}
 
-	var rec *utxo.UtxoRec
-	changes.AddList = make([]*utxo.UtxoRec, 0, len(blUnsp))
-	for k, v := range blUnsp {
-		for i := range v {
-			if v[i] != nil {
-				if rec == nil {
-					rec = new(utxo.UtxoRec)
-					rec.TxID = k
-					rec.Coinbase = v[i].WasCoinbase
-					rec.InBlock = changes.Height
-					rec.Outs = make([]*utxo.UtxoTxOut, len(v))
-				}
-				rec.Outs[i] = &utxo.UtxoTxOut{Value: v[i].Value, PKScr: v[i].Pk_script}
-			}
-		}
-		if rec != nil {
-			changes.AddList = append(changes.AddList, rec)
-			rec = nil
-		}
+	changes.AddCnt = len(bl.Txs)
+	changes.AddRec = func(i int, rec *utxo.UtxoRec) bool {
+		return getUtxoRec(bl.Txs[i], buf.spent_outs[bl.TxIndex.OutsBefore[i]:], changes.Height, rec)
 	}
 
 	return

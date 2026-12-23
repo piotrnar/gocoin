@@ -65,10 +65,11 @@ func NewUtxoRecOwnC(dat []byte, rec *UtxoRec, cbs *NewUtxoOutAllocCbs) {
 	}
 }
 
-func OneUtxoRecC(dat []byte, vout uint32) *btc.TxOut {
+// OneUtxoRecC decodes a single output of the given record into res.
+// Returns false if there is no such output.
+func OneUtxoRecC(dat []byte, vout uint32, res *btc.TxOut) bool {
 	var off, n, i int
 	var u64, idx uint64
-	var res btc.TxOut
 
 	off = 32
 
@@ -81,14 +82,14 @@ func OneUtxoRecC(dat []byte, vout uint32) *btc.TxOut {
 
 	res.VoutCount = uint32(u64 >> 1)
 	if res.VoutCount <= vout {
-		return nil
+		return false
 	}
 	res.WasCoinbase = (u64 & 1) != 0
 
 	for off < len(dat) {
 		idx, n = btc.VULe(dat[off:])
 		if uint32(idx) > vout {
-			return nil
+			return false
 		}
 		off += n
 
@@ -107,7 +108,7 @@ func OneUtxoRecC(dat []byte, vout uint32) *btc.TxOut {
 				i -= 6
 				res.Pk_script = dat[off : off+i]
 			}
-			return &res
+			return true
 		}
 
 		if i < 6 {
@@ -118,7 +119,7 @@ func OneUtxoRecC(dat []byte, vout uint32) *btc.TxOut {
 		}
 		off += i
 	}
-	return nil
+	return false
 }
 
 func SerializeC(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
@@ -193,4 +194,21 @@ func SerializeC(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
 		}
 	}
 	return
+}
+
+// nextOutC decodes the output at the given offset of a serialized record.
+// Returns also the offset of the next one.
+// The script is nil, if it is of one of the compressed (so spendable) types.
+func nextOutC(dat []byte, off int) (vout uint32, script []byte, next int) {
+	idx, n := btc.VULe(dat[off:])
+	off += n
+	_, n = btc.VULe(dat[off:]) // value
+	off += n
+	le, n := btc.VLen(dat[off:])
+	if le < 6 {
+		return uint32(idx), nil, off + ComprScrLen[le]
+	}
+	off += n
+	le -= 6
+	return uint32(idx), dat[off : off+le], off + le
 }

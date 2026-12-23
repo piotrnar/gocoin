@@ -61,10 +61,11 @@ func NewUtxoRecU(dat []byte) *UtxoRec {
 	return &rec
 }
 
-func OneUtxoRecU(dat []byte, vout uint32) *btc.TxOut {
+// OneUtxoRecU decodes a single output of the given record into res.
+// Returns false if there is no such output.
+func OneUtxoRecU(dat []byte, vout uint32, res *btc.TxOut) bool {
 	var off, n, i int
 	var u64, idx uint64
-	var res btc.TxOut
 
 	off = 32
 
@@ -77,14 +78,14 @@ func OneUtxoRecU(dat []byte, vout uint32) *btc.TxOut {
 
 	res.VoutCount = uint32(u64 >> 1)
 	if res.VoutCount <= vout {
-		return nil
+		return false
 	}
 	res.WasCoinbase = (u64 & 1) != 0
 
 	for off < len(dat) {
 		idx, n = btc.VULe(dat[off:])
 		if uint32(idx) > vout {
-			return nil
+			return false
 		}
 		off += n
 
@@ -97,11 +98,11 @@ func OneUtxoRecU(dat []byte, vout uint32) *btc.TxOut {
 		if uint32(idx) == vout {
 			res.Value = uint64(u64)
 			res.Pk_script = dat[off : off+i]
-			return &res
+			return true
 		}
 		off += i
 	}
-	return nil
+	return false
 }
 
 // Serialize() returns UTXO-heap pointer to the freshly allocated serialized record.
@@ -154,4 +155,16 @@ func SerializeU(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
 		}
 	}
 	return
+}
+
+// nextOutU decodes the output at the given offset of a serialized record.
+// Returns also the offset of the next one.
+func nextOutU(dat []byte, off int) (vout uint32, script []byte, next int) {
+	idx, n := btc.VULe(dat[off:])
+	off += n
+	_, n = btc.VULe(dat[off:]) // value
+	off += n
+	le, n := btc.VLen(dat[off:])
+	off += n
+	return uint32(idx), dat[off : off+le], off + le
 }

@@ -35,6 +35,7 @@ type Chain struct {
 		BIP66Height                         uint32
 		Enforce_BIP94                       bool // testnet4 only: the timewarp attack protection
 	}
+	commit_buf       commitBuffers // only used by commitTxs()
 	blockTreeAccess  sync.Mutex
 	BlockIndexAccess sync.Mutex
 }

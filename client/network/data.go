@@ -180,6 +180,7 @@ func (p *PackedBlock) Unpack() *btc.Block {
 			hashes = hashes[copy(tx.Hash.Hash[:], hashes):]
 		}
 	}
+	bl.BuildTxIndex()
 	bl.BlockExtraInfo = p.BlockExtraInfo
 	return bl
 }

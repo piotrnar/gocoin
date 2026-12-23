@@ -30,14 +30,22 @@ func (tx *Tx) SysSize() (size int) {
 	if tx.TxIn != nil {
 		size += cap(tx.TxIn) * 8
 		for _, ti := range tx.TxIn {
-			size += ti.SysSize()
+			if tx.Raw != nil { // the scripts are parts of tx.Raw (see NewTx)
+				size += int(unsafe.Sizeof(*ti))
+			} else {
+				size += ti.SysSize()
+			}
 		}
 	}
 
 	if tx.TxOut != nil {
 		size += cap(tx.TxOut) * 8
 		for _, to := range tx.TxOut {
-			size += to.SysSize()
+			if tx.Raw != nil {
+				size += int(unsafe.Sizeof(*to))
+			} else {
+				size += to.SysSize()
+			}
 		}
 	}
 
@@ -47,7 +55,7 @@ func (tx *Tx) SysSize() (size int) {
 			if sw != nil {
 				size += cap(sw) * 8
 				for _, sww := range sw {
-					if sww != nil {
+					if sww != nil && tx.Raw == nil {
 						size += (cap(sww) + 7) &^ 7
 					}
 				}

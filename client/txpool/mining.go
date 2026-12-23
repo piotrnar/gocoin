@@ -179,6 +179,11 @@ func BlockMined(bl *btc.Block) {
 
 	TxMutex.Lock()
 	FeePackagesDirty = true
+	if len(TransactionsToSend) == 0 && len(TransactionsRejected) == 0 && len(TransactionsPending) == 0 &&
+		len(SpentOutputs) == 0 && len(RejectedSpentOutputs) == 0 && len(WaitingForInputs) == 0 {
+		TxMutex.Unlock()
+		return // nothing to do, which is always the case during the chain sync
+	}
 	for i := len(bl.Txs) - 1; i > 0; i-- { // we go in reversed order to remove children before parents
 		tx := bl.Txs[i]
 		txMined(tx)

@@ -506,7 +506,40 @@ func HandleRpcBlock(msg *rpcapi.BlockSubmited) {
 	msg.Done.Done()
 }
 
+// load_block reads the given block from disk and gets it ready for processing.
+// It returns nil if the database is corrupt.
+func load_block(nxt *chain.BlockTreeNode, sta time.Time) *network.BlockRcvd {
+	pre := time.Now()
+	crec, trusted, _ := common.BlockChain.Blocks.BlockGetInternal(nxt.BlockHash, true)
+	if crec == nil || crec.Data == nil {
+		panic(fmt.Sprint("No data for block #", nxt.Height, " ", nxt.BlockHash.String()))
+	}
+
+	bl, er := btc.NewBlock(crec.Data)
+	if er != nil {
+		fmt.Println("btc.NewBlock() error - corrupt database")
+		return nil
+	}
+	bl.Height = nxt.Height
+
+	// Recover the flags to be used when verifying scripts for non-trusted blocks (stored orphaned blocks)
+	common.BlockChain.ApplyBlockFlags(bl)
+
+	if er = bl.BuildTxList(); er != nil {
+		fmt.Println("bl.BuildTxList() error - corrupt database")
+		return nil
+	}
+
+	bl.BuildTxIndex()
+	bl.Trusted.Store(trusted)
+
+	return &network.BlockRcvd{Block: bl, BlockTreeNode: nxt,
+		OneReceivedBlock: &network.OneReceivedBlock{TmStart: sta, TmPreproc: pre, TmDownload: time.Now()}}
+}
+
 func do_the_blocks(end *chain.BlockTreeNode) {
+	const load_at_once = 8 // so many blocks are being loaded in parallel
+
 	sta := time.Now()
 	last := common.BlockChain.LastBlock()
 
@@ -514,59 +547,54 @@ func do_the_blocks(end *chain.BlockTreeNode) {
 		last = last.FindFirstFather(end)
 	}
 
-	for last != end {
+	var loading []chan *network.BlockRcvd // in the order in which the blocks shall be processed
+	for last != end || len(loading) > 0 {
 		if common.StopBlockProcessing.Load() {
 			time.Sleep(1e9)
 			continue
 		}
-		nxt := common.BlockChain.FindPathToLocked(last, end)
-		if nxt == nil {
+
+		for last != end && len(loading) < load_at_once {
+			nxt := common.BlockChain.FindPathToLocked(last, end)
+			if nxt == nil {
+				last = end
+				break
+			}
+
+			res := make(chan *network.BlockRcvd, 1) // buffered, so the sender never blocks
+			loading = append(loading, res)
+			if nxt.BlockSize == 0 {
+				fmt.Println("BlockSize is zero - corrupt database")
+				res <- nil
+				last = end
+				break
+			}
+			go func() {
+				res <- load_block(nxt, sta)
+			}()
+			last = nxt
+		}
+		if len(loading) == 0 {
 			break
 		}
 
-		if nxt.BlockSize == 0 {
-			fmt.Println("BlockSize is zero - corrupt database")
+		newbl := <-loading[0]
+		loading = loading[1:]
+		if newbl == nil {
 			break
 		}
 
-		pre := time.Now()
-		crec, trusted, _ := common.BlockChain.Blocks.BlockGetInternal(nxt.BlockHash, true)
-		if crec == nil || crec.Data == nil {
-			panic(fmt.Sprint("No data for block #", nxt.Height, " ", nxt.BlockHash.String()))
-		}
-
-		bl, er := btc.NewBlock(crec.Data)
-		if er != nil {
-			fmt.Println("btc.NewBlock() error - corrupt database")
-			break
-		}
-		bl.Height = nxt.Height
-
-		// Recover the flags to be used when verifying scripts for non-trusted blocks (stored orphaned blocks)
-		common.BlockChain.ApplyBlockFlags(bl)
-
-		er = bl.BuildTxList()
-		if er != nil {
-			fmt.Println("bl.BuildTxList() error - corrupt database")
-			break
-		}
-
-		bl.Trusted.Store(trusted)
-
-		tdl := time.Now()
-
-		rb := &network.OneReceivedBlock{TmStart: sta, TmPreproc: pre, TmDownload: tdl}
 		network.MutexRcv.Lock()
-		network.ReceivedBlocks[bl.Hash.BIdx()] = rb
+		network.ReceivedBlocks[newbl.Block.Hash.BIdx()] = newbl.OneReceivedBlock
 		network.MutexRcv.Unlock()
 
-		network.NetBlocks <- &network.BlockRcvd{Block: bl, BlockTreeNode: nxt, OneReceivedBlock: rb}
+		block_size := len(newbl.Block.Raw)
+		network.NetBlocks <- newbl
 
-		NetBlocksSize.Add(len(bl.Raw))
+		NetBlocksSize.Add(block_size)
 		for NetBlocksSize.Get() > 64*1024*1024 {
 			time.Sleep(10 * time.Millisecond)
 		}
-		last = nxt
 	}
 	//fmt.Println("all blocks queued", len(network.NetBlocks))
 }

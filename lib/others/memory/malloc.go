@@ -138,7 +138,7 @@ func (a *Allocator) uintptrMallocShared(class int) (r uintptr, err error) {
 
 // Malloc allocates size bytes and returns a byte slice.
 func (a *Allocator) Malloc(size int) (r *[]byte) {
-	a.Allocs.Add(1)
+	alloc_cnt := a.Allocs.Add(1)
 
 	class := a.getSizeClass(size + sliceHdrLen)
 
@@ -154,7 +154,8 @@ func (a *Allocator) Malloc(size int) (r *[]byte) {
 		return (*[]byte)(unsafe.Pointer(sh))
 	}
 
-	// Small allocation
+	// Small allocation - spread them between the sets
+	class += a.ClassCont * int(uint64(alloc_cnt)%classSets)
 	a.classMu[class].Lock()
 
 	if a.lists[class] == 0 && a.pages[class] == 0 {

@@ -20,6 +20,9 @@ const (
 	SIGHASH_DEFAULT     = 0 //!< Taproot only; implied when sighash byte is missing, and equivalent to SIGHASH_ALL
 	SIGHASH_OUTPUT_MASK = 3
 	SIGHASH_INPUT_MASK  = 0x80
+
+	minTxInSize  = 32 + 4 + 1 + 4 // serialized TxIn with an empty script
+	minTxOutSize = 8 + 1          // serialized TxOut with an empty script
 )
 
 type TxPrevOut struct {
@@ -456,66 +459,75 @@ func (tx *Tx) IsFinal(blockheight, timestamp uint32) bool {
 	return true
 }
 
-// NewTxOut decodes a raw transaction output from a given bytes slice.
-// Returns the output and the size it took in the buffer.
-func NewTxOut(b []byte) (txout *TxOut, offs int) {
-	var le, n int
-
-	txout = new(TxOut)
-
+// decode fills the output with the data from the given bytes slice.
+// Returns the size it took in the buffer or zero in case of an error.
+func (txout *TxOut) decode(b []byte) (offs int) {
 	txout.Value = binary.LittleEndian.Uint64(b[0:8])
 	offs = 8
 
-	le, n = VLen(b[offs:])
+	le, n := VLen(b[offs:])
 	if n == 0 {
-		return nil, 0
+		return 0
 	}
 	offs += n
 
 	if le < 0 || le > len(b)-offs {
-		return nil, 0
+		return 0
 	}
-	txout.Pk_script = make([]byte, le)
-	copy(txout.Pk_script[:], b[offs:offs+le])
+	txout.Pk_script = b[offs : offs+le : offs+le]
+	return offs + le
+}
+
+// decode fills the input with the data from the given bytes slice.
+// Returns the size it took in the buffer or zero in case of an error.
+func (txin *TxIn) decode(b []byte) (offs int) {
+	copy(txin.Input.Hash[:], b[0:32])
+	txin.Input.Vout = binary.LittleEndian.Uint32(b[32:36])
+	offs = 36
+
+	le, n := VLen(b[offs:])
+	if n == 0 {
+		return 0
+	}
+	offs += n
+
+	if le < 0 || le > len(b)-offs {
+		return 0
+	}
+	txin.ScriptSig = b[offs : offs+le : offs+le]
 	offs += le
 
+	txin.Sequence = binary.LittleEndian.Uint32(b[offs : offs+4])
+	return offs + 4
+}
+
+// NewTxOut decodes a raw transaction output from a given bytes slice.
+// Returns the output and the size it took in the buffer.
+// The script is not copied, but points to the given buffer.
+func NewTxOut(b []byte) (txout *TxOut, offs int) {
+	txout = new(TxOut)
+	if offs = txout.decode(b); offs == 0 {
+		txout = nil
+	}
 	return
 }
 
 // NewTxIn decodes a raw transaction input from a given bytes slice.
 // Returns the input and the size it took in the buffer.
+// The script is not copied, but points to the given buffer.
 func NewTxIn(b []byte) (txin *TxIn, offs int) {
-	var le, n int
-
 	txin = new(TxIn)
-
-	copy(txin.Input.Hash[:], b[0:32])
-	txin.Input.Vout = binary.LittleEndian.Uint32(b[32:36])
-	offs = 36
-
-	le, n = VLen(b[offs:])
-	if n == 0 {
-		return nil, 0
+	if offs = txin.decode(b); offs == 0 {
+		txin = nil
 	}
-	offs += n
-
-	if le < 0 || le > len(b)-offs {
-		return nil, 0
-	}
-	txin.ScriptSig = make([]byte, le)
-	copy(txin.ScriptSig[:], b[offs:offs+le])
-	offs += le
-
-	// Sequence
-	txin.Sequence = binary.LittleEndian.Uint32(b[offs : offs+4])
-	offs += 4
-
 	return
 }
 
 // NewTx decodes a raw transaction from a given bytes slice.
 // Returns the transaction and the size it took in the buffer.
 // WARNING: This function does not set Tx.Hash, Tx.Size and Tx.Raw
+// The scripts and the witness data are not copied, but point to the given buffer,
+// so its content must not be changed for as long as the transaction is in use.
 func NewTx(b []byte) (tx *Tx, offs int) {
 	defer func() { // In case if the buffer was too short, to recover from a panic
 		if r := recover(); r != nil {
@@ -544,18 +556,17 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 		return nil, 0
 	}
 	offs += n
-	if le < 0 || le > len(b)-offs {
+	if le < 0 || le > (len(b)-offs)/minTxInSize {
 		return nil, 0
 	}
 	tx.TxIn = make([]*TxIn, le)
+	inps := make([]TxIn, le) // one allocation for all of them is much faster
 	for i := range tx.TxIn {
-		var ti *TxIn
-		ti, n = NewTxIn(b[offs:])
-		if ti == nil || n == 0 {
+		if n = inps[i].decode(b[offs:]); n == 0 {
 			return nil, 0
 		}
 		offs += n
-		tx.TxIn[i] = ti
+		tx.TxIn[i] = &inps[i]
 	}
 
 	// TxOut
@@ -564,18 +575,17 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 		return nil, 0
 	}
 	offs += n
-	if le < 0 || le > len(b)-offs {
+	if le < 0 || le > (len(b)-offs)/minTxOutSize {
 		return nil, 0
 	}
 	tx.TxOut = make([]*TxOut, le)
+	outs := make([]TxOut, le)
 	for i := range tx.TxOut {
-		var to *TxOut
-		to, n = NewTxOut(b[offs:])
-		if to == nil || n == 0 {
+		if n = outs[i].decode(b[offs:]); n == 0 {
 			return nil, 0
 		}
 		offs += n
-		tx.TxOut[i] = to
+		tx.TxOut[i] = &outs[i]
 	}
 
 	if !segwit {
@@ -584,6 +594,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 		tx.NoWitSize = uint32(offs - 2 + 4) // -2 bytes for segwit marker and +4 bytes for the lock time at the end
 		tx.SegWit = make([][][]byte, len(tx.TxIn))
 		var has_witness bool
+		var items [][]byte // the witness items of all the inputs are cut out from here
 		for i := range tx.TxIn {
 			le, n = VLen(b[offs:])
 			if n == 0 {
@@ -596,7 +607,10 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 			if le > 0 {
 				has_witness = true
 			}
-			tx.SegWit[i] = make([][]byte, le)
+			if items == nil || le > len(items) {
+				items = make([][]byte, max(le, 2*(len(tx.TxIn)-i))) // most inputs have up to two
+			}
+			tx.SegWit[i], items = items[:le:le], items[le:]
 			for idx = 0; idx < le; idx++ {
 				lel, n = VLen(b[offs:])
 				if n == 0 {
@@ -606,8 +620,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 				if lel < 0 || lel > len(b)-offs {
 					return nil, 0
 				}
-				tx.SegWit[i][idx] = make([]byte, lel)
-				copy(tx.SegWit[i][idx], b[offs:offs+lel])
+				tx.SegWit[i][idx] = b[offs : offs+lel : offs+lel]
 				offs += lel
 			}
 		}

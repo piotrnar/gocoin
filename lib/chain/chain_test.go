@@ -255,22 +255,42 @@ func TestChainManyInputs(t *testing.T) {
 
 	// The outputs must match the inputs, no matter how many of them there are
 	var txs []*btc.Tx
-	for from := uint32(0); from < testBlockOuts+100; from += 7 { // the last ones do not exist
-		txs = append(txs, testSpend(&first.Hash, vouts(from, from+7), 1), testSpend(&btc.Uint256{}, vouts(0, 1), 1))
+	var ins_cnt int
+	for from := uint32(0); from+7 <= testBlockOuts; from += 7 {
+		txs = append(txs, testSpend(&first.Hash, vouts(from, from+6), 1), testSpend(&first.Hash, vouts(from+6, from+7), 1))
+	}
+	unknown := testSpend(&btc.Uint256{}, vouts(0, 1), 1)
+	prepare := func(txs ...*btc.Tx) error {
+		bl := &btc.Block{Txs: append([]*btc.Tx{testCoinbase(1, 1, nil)}, txs...)}
+		defer bl.Clean()
+		return ch.checkTxs(bl, tip.Height+1)
 	}
 	for cnt := 0; cnt <= len(txs); cnt++ {
-		res := ch.getUnspents(txs[:cnt], 0)
-		for _, tx := range txs[:cnt] {
+		if er := prepare(txs[:cnt]...); er != nil {
+			t.Fatal(cnt, "txs:", er.Error())
+		}
+		ins_cnt = 0
+		for i, tx := range txs[:cnt] {
+			var sum uint64
 			for _, in := range tx.TxIn {
 				exp := ch.Unspent.UnspentGet(&in.Input)
-				if (exp == nil) != (res[0] == nil) || exp != nil && !reflect.DeepEqual(exp, res[0]) {
-					t.Fatal(cnt, "txs: wrong output for", in.Input.String(), res[0], exp)
+				if res := &ch.commit_buf.inputs[ins_cnt]; res.in != in || exp == nil || !reflect.DeepEqual(exp, res.out) {
+					t.Fatal(cnt, "txs: wrong output for", in.Input.String(), res.out, exp)
 				}
-				res = res[1:]
+				sum += exp.Value
+				ins_cnt++
+			}
+			if ch.commit_buf.txs[i+1].ins_sum.Load() != sum {
+				t.Fatal(cnt, "txs: wrong sum of the inputs of tx", i)
 			}
 		}
-		if len(res) != 0 {
-			t.Fatal(cnt, "txs:", len(res), "outputs too many")
+		if len(ch.commit_buf.inputs) != ins_cnt {
+			t.Fatal(cnt, "txs:", len(ch.commit_buf.inputs), "inputs instead of", ins_cnt)
+		}
+		if cnt%50 == 0 {
+			if er := prepare(append(txs[:cnt:cnt], unknown)...); er == nil {
+				t.Fatal(cnt, "txs: unknown input accepted")
+			}
 		}
 	}
 
@@ -290,6 +310,51 @@ func TestChainManyInputs(t *testing.T) {
 }
 
 // coinbaseOf returns the ID of the coinbase transaction of the given block.
+// TestChainSplitTxs checks transactions with the inputs split between parallel tasks,
+// spending both: outputs of the earlier blocks and of the same block.
+func TestChainSplitTxs(t *testing.T) {
+	ch := openTestChain(t, t.TempDir()+"/")
+	first, tip := ch.build()
+
+	many := testSpend(&first.Hash, vouts(0, 100), 1)
+	many.TxOut = nil
+	for i := 0; i < 1000; i++ {
+		many.TxOut = append(many.TxOut, &btc.TxOut{Value: 100, Pk_script: scrTrue})
+	}
+	many.SetHash(many.SerializeNew())
+	mixed := testSpend(&many.Hash, vouts(0, 700), 700*100+100*1000)
+	mixed.TxIn = append(mixed.TxIn, testSpend(&first.Hash, vouts(100, 200), 1).TxIn...)
+	mixed.SetHash(mixed.SerializeNew())
+	last := testSpend(&many.Hash, vouts(700, 1000), 300*100)
+
+	bl := &btc.Block{Txs: []*btc.Tx{testCoinbase(1, 1, nil), many, mixed, last}}
+	for i := 0; i < 2000; i++ { // many times, as it depends on the order in which the tasks get finished
+		if er := ch.checkTxs(bl, tip.Height+1); er != nil {
+			t.Fatal(er)
+		}
+		if ins := ch.commit_buf.ins_sum.Load(); ins != 100*1000+(700*100+100*1000)+300*100 {
+			t.Fatal("wrong sum of the inputs:", ins)
+		}
+		if mixed.CalculatedFee != 0 || last.CalculatedFee != 0 {
+			t.Fatal("wrong fees:", mixed.CalculatedFee, last.CalculatedFee)
+		}
+		for _, tx := range bl.Txs {
+			tx.Clean()
+		}
+	}
+
+	ch.mustReject("more spent", tip, many, mixed, testSpend(&many.Hash, vouts(700, 1000), 300*100+1))
+	ch.mustReject("Unknown input", tip, mixed, many, last) // wrong order
+	ch.mustReject("vout too big", tip, many, testSpend(&many.Hash, vouts(1000, 1001), 1))
+	tip = ch.mustAdd(tip, testBitsLow, many, mixed, last)
+	ch.checkTip("after the block with split transactions", tip)
+	if ch.unspent(&first.Hash, 199) || !ch.unspent(&first.Hash, 200) || ch.unspent(&many.Hash, 5) || !ch.unspent(&mixed.Hash, 0) {
+		t.Fatal("wrong state of the outputs")
+	}
+	ch.mustReject("Unknown input", tip, testSpend(&many.Hash, vouts(5, 6), 1))
+	ch.Close()
+}
+
 func (ch *testChain) coinbaseOf(n *BlockTreeNode) *btc.Uint256 {
 	dat, _, er := ch.Blocks.BlockGet(n.BlockHash)
 	if er != nil {

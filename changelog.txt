@@ -9,7 +9,11 @@
 * Lib/chain: witness data is now verified also for trusted blocks, as they may come from untrusted peers
 * Client: blocks downloaded ahead during chain sync are now kept only in RAM, in a compact form (taking about 1/3 of the memory they used to), and no longer in the "tmpblk" folder on disk - the "Memory.CacheOnDisk" config value is gone and the default "Memory.SyncCacheSize" is now 1000 (MB); since the size is no longer multiplied by 4, consider changing it to 1000, if your config file has the old default of 500
 * Client: fixed the number of blocks ready to process being shown as over 4 billion, in the chain sync stats ("Que") and in TextUI's "ss" command ("Ready"), when there were no more blocks to get
-* Lib/chain: faster processing of big blocks - the outputs spent by a block are now looked up in the UTXO db in parallel, before going through its transactions
+* Lib/chain: faster processing of blocks (chain sync and UTXO rebuild) - the outputs spent by a block are looked up in the UTXO db in parallel, along with all the other checks of its transactions that do not depend on each other
+* Client: faster rebuilding of the UTXO database (-r) - blocks are read from disk, decompressed and parsed in the background, several at a time
+* Lib/Utxo: faster updating of the UTXO db when committing a block - spent outputs are cut out from the records without decoding them, parallel tasks do not get stuck on each other's locks
+* Lib/others/memory: each size class is split into 4 independent ones, so allocating and freeing memory for UTXO records scales better with the number of CPU cores (at a cost of up to about 100MB of memory)
+* Lib/btc: faster parsing of transactions - the scripts and the witness data are no longer copied, but point to the raw transaction, which also lowers the memory usage (so more transactions fit in the mempool, within the same "TXPool.MaxSizeMB")
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses

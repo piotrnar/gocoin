@@ -3,9 +3,11 @@ package utxo
 import (
 	"bytes"
 	"encoding/hex"
+	"math/rand"
 	"testing"
 
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/script"
 )
 
 const (
@@ -164,6 +166,54 @@ func BenchmarkSerializeCompressWithAlloc(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if SerializeC(rec, nil) == nil {
 			b.Fatal("Nil pointer returned")
+		}
+	}
+}
+
+// TestRemoveOuts checks that removing outputs from a serialized record gives
+// the same result as decoding it, removing the outputs and encoding it again.
+func TestRemoveOuts(t *testing.T) {
+	defer func(purge bool) {
+		UTXO_PURGE_UNSPENDABLE = purge
+		Serialize, NewUtxoRecOwn, nextOut = SerializeU, NewUtxoRecOwnU, nextOutU
+	}(UTXO_PURGE_UNSPENDABLE)
+
+	p2kh := append(append([]byte{0x76, 0xa9, 20}, make([]byte, 20)...), 0x88, 0xac)
+	scripts := [][]byte{{}, {0x51}, p2kh, {0x6a, 1, 2}, bytes.Repeat([]byte{0x51}, 300), append([]byte{0, 20}, make([]byte, 20)...)}
+
+	rnd := rand.New(rand.NewSource(1))
+	for _, compressed := range []bool{false, true} {
+		if compressed {
+			Serialize, NewUtxoRecOwn, nextOut = SerializeC, NewUtxoRecOwnC, nextOutC
+		}
+		for n := 0; n < 5000; n++ {
+			UTXO_PURGE_UNSPENDABLE = n&1 != 0
+			var rec UtxoRec
+			rnd.Read(rec.TxID[:])
+			rec.InBlock = uint32(rnd.Intn(1e6))
+			rec.Coinbase = rnd.Intn(2) == 0
+			rec.Reset(1 + rnd.Intn(1+rnd.Intn(300)))
+			for i := range rec.Outs {
+				if i == 0 || rnd.Intn(4) != 0 {
+					rec.SetOut(i, uint64(rnd.Int63n(21e14)), scripts[rnd.Intn(len(scripts))])
+				}
+			}
+			dat := *Serialize(&rec, nil)
+			spent := make([]bool, len(rec.Outs))
+			for i, how_many := 0, rnd.Intn(4); i < len(spent); i++ {
+				spent[i] = rnd.Intn(4) <= how_many
+			}
+
+			exp_rec := NewUtxoRec(dat)
+			for i, out := range exp_rec.Outs {
+				if out != nil && (spent[i] || UTXO_PURGE_UNSPENDABLE && script.IsUnspendable(out.PKScr)) {
+					exp_rec.Outs[i] = nil
+				}
+			}
+			exp, got := Serialize(exp_rec, nil), removeOuts(dat, spent)
+			if (exp == nil) != (got == nil) || exp != nil && !bytes.Equal(*exp, *got) {
+				t.Fatal("compressed:", compressed, " record", n, "\n", got, "\n", exp)
+			}
 		}
 	}
 }

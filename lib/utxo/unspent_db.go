@@ -45,13 +45,49 @@ type CallbackFunctions struct {
 	NotifyTxDel func(*UtxoRec, []bool)
 }
 
+// SpentRec tells which outputs of the given UTXO record have been spent
+type SpentRec struct {
+	Outs []bool
+	Key  UtxoKeyType
+}
+
 // BlockChanges is used to pass block's changes to UnspentDB.
 type BlockChanges struct {
-	DeledTxs        map[[32]byte][]bool
+	DeledTxs        []SpentRec
 	UndoData        map[[32]byte]*UtxoRec
-	AddList         []*UtxoRec
+	AddRec          func(int, *UtxoRec) bool // gets the n-th record to add (false if none); called from parallel tasks
+	AddCnt          int                      // number of the records to add
 	Height          uint32
 	LastKnownHeight uint32 // put here zero to disable this feature
+}
+
+// paddedMutex takes an entire line of the CPU's cache, so using it does not slow down using its neighbors
+type paddedMutex struct {
+	sync.RWMutex
+	_ [64 - unsafe.Sizeof(sync.RWMutex{})%64]byte
+}
+
+// When a block is being committed, the mutex is only held for as long as it takes to access a map,
+// while putting a goroutine to sleep and waking it up takes hundreds of times longer, so insist
+// a bit before giving up.
+const mutexTries = 1000
+
+func (m *paddedMutex) Lock() {
+	for i := 0; i < mutexTries; i++ {
+		if m.TryLock() {
+			return
+		}
+	}
+	m.RWMutex.Lock()
+}
+
+func (m *paddedMutex) RLock() {
+	for i := 0; i < mutexTries; i++ {
+		if m.TryRLock() {
+			return
+		}
+	}
+	m.RWMutex.RLock()
 }
 
 type UnspentDB struct {
@@ -65,7 +101,7 @@ type UnspentDB struct {
 	LastBlockHash   []byte
 	lastFileClosed  sync.WaitGroup
 	writingDone     sync.WaitGroup
-	MapMutex        [256]sync.RWMutex // used to access HashMap
+	MapMutex        [256]paddedMutex // used to access HashMap
 	sync.Mutex
 	DirtyDB             sys.SyncBool
 	WritingInProgress   sys.SyncBool
@@ -249,6 +285,7 @@ redo:
 		NewUtxoRecOwn = NewUtxoRecOwnC
 		OneUtxoRec = OneUtxoRecC
 		Serialize = SerializeC
+		nextOut = nextOutC
 	}
 
 	return
@@ -615,18 +652,21 @@ func (db *UnspentDB) Close() {
 
 // UnspentGet gets the given unspent output.
 func (db *UnspentDB) UnspentGet(po *btc.TxPrevOut) (res *btc.TxOut) {
-	var ind UtxoKeyType
-	var v *[]byte
-	copy(ind[:], po.Hash[:])
-
-	db.MapMutex[ind[0]].RLock()
-	v = db.HashMap[ind[0]][ind]
-	db.MapMutex[ind[0]].RUnlock()
-	if v != nil {
-		res = OneUtxoRec(*v, po.Vout)
+	res = new(btc.TxOut)
+	if !db.UnspentGetTo(po, res) {
+		res = nil
 	}
-
 	return
+}
+
+// UnspentGetTo gets the given unspent output, storing it at the given place.
+// Returns false if there is no such output.
+func (db *UnspentDB) UnspentGetTo(po *btc.TxPrevOut, res *btc.TxOut) bool {
+	ind := *(*UtxoKeyType)(unsafe.Pointer(&po.Hash[0]))
+	db.MapMutex[ind[0]].RLock()
+	v := db.HashMap[ind[0]][ind]
+	db.MapMutex[ind[0]].RUnlock()
+	return v != nil && OneUtxoRec(*v, po.Vout, res)
 }
 
 // TxPresent returns true if gived TXID is in UTXO.
@@ -646,114 +686,66 @@ func (db *UnspentDB) del(ind UtxoKeyType, outs []bool) {
 	if v == nil {
 		return // no such txid in UTXO (just ignore delete request)
 	}
-	rec := NewUtxoRec(*v)
 	if db.CB.NotifyTxDel != nil {
-		db.CB.NotifyTxDel(rec, outs)
+		db.CB.NotifyTxDel(NewUtxoRec(*v), outs)
 	}
-	var anyout bool
-	for i, rm := range outs {
-		if rm || UTXO_PURGE_UNSPENDABLE && rec.Outs[i] != nil && script.IsUnspendable(rec.Outs[i].PKScr) {
-			rec.Outs[i] = nil
-		} else if !anyout && rec.Outs[i] != nil {
-			anyout = true
-		}
-	}
+	size_diff := -int64(len(*v))
+	vn := removeOuts(*v, outs)
 	db.MapMutex[ind[0]].Lock()
-	if anyout {
-		vn := Serialize(rec, nil)
+	if vn != nil {
 		db.HashMap[ind[0]][ind] = vn
-		db.dataSize.Add(int64(len(*vn)) - int64(len(*v)))
+		size_diff += int64(len(*vn))
 	} else {
 		delete(db.HashMap[ind[0]], ind)
 		db.DeletedRecords[ind[0]]++
-		db.dataSize.Add(-int64(len(*v)))
 	}
 	db.MapMutex[ind[0]].Unlock()
+	db.dataSize.Add(size_diff)
 	Memory_Free(v)
 }
 
-func (db *UnspentDB) commit(changes *BlockChanges) {
-	const OPS_AT_ONCE = 32
-	var wg sync.WaitGroup
-
-	type one_del_rec struct {
-		v []bool
-		k UtxoKeyType
+func (db *UnspentDB) add(rec *UtxoRec) {
+	if db.CB.NotifyTxAdd != nil {
+		db.CB.NotifyTxAdd(rec)
 	}
-	do_del := func(list []one_del_rec) {
-		for _, rec := range list {
-			db.del(rec.k, rec.v)
-		}
-		wg.Done()
-	}
-
-	do_add := func(list []*UtxoRec) {
-		for _, rec := range list {
-			if db.CB.NotifyTxAdd != nil {
-				db.CB.NotifyTxAdd(rec)
-			}
-			var add_this_tx bool
-			if UTXO_PURGE_UNSPENDABLE {
-				for idx, r := range rec.Outs {
-					if r != nil {
-						if script.IsUnspendable(r.PKScr) {
-							rec.Outs[idx] = nil
-						} else {
-							add_this_tx = true
-						}
-					}
+	if UTXO_PURGE_UNSPENDABLE {
+		var add_this_tx bool
+		for idx, r := range rec.Outs {
+			if r != nil {
+				if script.IsUnspendable(r.PKScr) {
+					rec.Outs[idx] = nil
+				} else {
+					add_this_tx = true
 				}
-			} else {
-				add_this_tx = true
-			}
-			if add_this_tx {
-				ind := *(*UtxoKeyType)(unsafe.Pointer(&rec.TxID[0]))
-				v := Serialize(rec, nil)
-				db.MapMutex[ind[0]].Lock()
-				db.HashMap[ind[0]][ind] = v
-				db.MapMutex[ind[0]].Unlock()
-				db.dataSize.Add(int64(len(*v)))
 			}
 		}
-		wg.Done()
-	}
-
-	if len(changes.DeledTxs) > 0 {
-		thelist := make([]one_del_rec, 0, len(changes.DeledTxs))
-		var offs, cnt int
-		for k, v := range changes.DeledTxs {
-			ind := *(*UtxoKeyType)(unsafe.Pointer(&k[0]))
-			thelist = append(thelist, one_del_rec{k: ind, v: v})
-			if cnt == OPS_AT_ONCE-1 {
-				wg.Add(1)
-				go do_del(thelist[offs : offs+OPS_AT_ONCE])
-				offs += OPS_AT_ONCE
-				cnt = 0
-			} else {
-				cnt++
-			}
-		}
-		if cnt > 0 {
-			wg.Add(1)
-			go do_del(thelist[offs:])
+		if !add_this_tx {
+			return
 		}
 	}
+	ind := *(*UtxoKeyType)(unsafe.Pointer(&rec.TxID[0]))
+	v := Serialize(rec, nil)
+	db.MapMutex[ind[0]].Lock()
+	db.HashMap[ind[0]][ind] = v
+	db.MapMutex[ind[0]].Unlock()
+	db.dataSize.Add(int64(len(*v)))
+}
 
-	if len(changes.AddList) != 0 {
-		var offs int
-		for {
-			wg.Add(1)
-			if offs+OPS_AT_ONCE >= len(changes.AddList) {
-				go do_add(changes.AddList[offs:])
-				break
-			} else {
-				go do_add(changes.AddList[offs : offs+OPS_AT_ONCE])
-				offs += OPS_AT_ONCE
+func (db *UnspentDB) commit(changes *BlockChanges) {
+	dels := changes.DeledTxs
+	sys.Parallel(len(dels)+changes.AddCnt, 32, 64, func(from, to int) {
+		rec := new(UtxoRec) // re-used, as allocating memory for each record would take a while
+		for i := from; i < to; i++ {
+			if i < len(dels) {
+				db.del(dels[i].Key, dels[i].Outs)
+			} else if changes.AddRec(i-len(dels), rec) {
+				db.add(rec)
+				if db.CB.NotifyTxAdd != nil {
+					rec = new(UtxoRec) // the callback might have kept the old one
+				}
 			}
 		}
-	}
-
-	wg.Wait()
+	})
 }
 
 func (db *UnspentDB) AbortWriting() {

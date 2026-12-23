@@ -21,7 +21,17 @@ type Block struct {
 	Trusted           sys.SyncBool // if the block is trusted, we do not check signatures and some other things...
 	BlockExtraInfo                 // If we cache block packed (between downloading and comitting), this data has to be preserved
 	LastKnownHeight   uint32
-	MedianPastTime    uint32 // Set in PreCheckBlock() .. last used in PostCheckBlock()
+	TxIndex           *BlockTxIndex // Set by BuildTxIndex()
+	MedianPastTime    uint32        // Set in PreCheckBlock() .. last used in PostCheckBlock()
+}
+
+// BlockTxIndex allows to find things inside the block, without going through all its transactions
+type BlockTxIndex struct {
+	ByHash map[[32]byte]int // index of the transaction in Block.Txs
+
+	// How many inputs (not counting the coinbase's one) and outputs there are before the given
+	// transaction. The last element (one after the last transaction) has the total numbers.
+	InsBefore, OutsBefore []int
 }
 
 type BlockUserInfo struct {
@@ -57,6 +67,10 @@ func NewBlock(data []byte) (bl *Block, er error) {
 
 // clean all the transactions
 func (bl *Block) Clean() {
+	if bl.TxIndex != nil {
+		txIndexPool.Put(bl.TxIndex)
+		bl.TxIndex = nil
+	}
 	for _, t := range bl.Txs[1:] {
 		t.Clean()
 	}
@@ -116,6 +130,7 @@ func (bl *Block) BuildTxListExt(dohash bool) (e error) {
 		return errors.New("block's txn_count field too large - RPC_Result:bad-blk-length")
 	}
 	bl.Txs = make([]*Tx, bl.TxCount)
+	bl.TxIndex = nil
 
 	offs := bl.TxOffset
 	if !dohash {
@@ -158,6 +173,9 @@ func (bl *Block) BuildTxListExt(dohash bool) (e error) {
 				}
 			}
 			if tx.SegWit != nil {
+				if cap(buf) < int(tx.NoWitSize) {
+					buf = make([]byte, 0, max(4096, tx.NoWitSize))
+				}
 				buf = tx.appendSerialized(buf[:0], false)
 				tx.Hash.Calc(buf)
 				if !coinbase {
@@ -175,7 +193,7 @@ func (bl *Block) BuildTxListExt(dohash bool) (e error) {
 		wg.Done()
 	}
 
-	const TXS_PACK_SIZE = 4096
+	const TXS_PACK_SIZE = 32 * 1024
 	var pack_start_idx int
 	pack_start_offs := offs
 	for i := 0; i < bl.TxCount; i++ {
@@ -241,6 +259,32 @@ func (bl *Block) GetUserInfo() (res *BlockUserInfo) {
 // BuildTxList parses a block's transactions and adds them to the structure, always calculating TX IDs.
 func (bl *Block) BuildTxList() (e error) {
 	return bl.BuildTxListExt(true)
+}
+
+var txIndexPool sync.Pool // the indexes get re-used after the block is cleaned
+
+// BuildTxIndex fills bl.TxIndex, which is needed for committing the block. It is done at that time,
+// if not before, but it takes a while, so better call it in advance (from a background task).
+// The transactions' hashes must be already set.
+func (bl *Block) BuildTxIndex() {
+	var ins, outs int
+	res, _ := txIndexPool.Get().(*BlockTxIndex)
+	if res == nil {
+		res = &BlockTxIndex{ByHash: make(map[[32]byte]int, len(bl.Txs))}
+	}
+	clear(res.ByHash)
+	res.InsBefore = append(res.InsBefore[:0], 0)
+	res.OutsBefore = append(res.OutsBefore[:0], 0)
+	for i, tx := range bl.Txs {
+		res.ByHash[tx.Hash.Hash] = i
+		if i > 0 {
+			ins += len(tx.TxIn)
+		}
+		outs += len(tx.TxOut)
+		res.InsBefore = append(res.InsBefore, ins)
+		res.OutsBefore = append(res.OutsBefore, outs)
+	}
+	bl.TxIndex = res
 }
 
 func GetBlockReward(height uint32) uint64 {

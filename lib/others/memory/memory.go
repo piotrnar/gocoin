@@ -22,6 +22,11 @@ const (
 	sliceHdrLen  = int(unsafe.Sizeof([]byte{}))
 	sizeIncrease = sliceHdrLen
 
+	// Each size class is split into this many independent ones (with their own mutex, pages
+	// and free slots), so the parallel tasks do not have to wait for each other so much.
+	// A class index is a byte, so mind the limit of 255 classes in total.
+	classSets = 4
+
 	pageCacheLow  = 2 // refill trigger: launch goroutine when cache falls below this
 	pageCacheHigh = 5 // capacity of the channel / max cached pages
 )
@@ -42,6 +47,23 @@ type page_header struct {
 	freeList   uintptr // head of per-page free list (using nextInPage/prevInPage pointers)
 }
 
+// classMutex takes an entire line of the CPU's cache, so using it does not slow down using its neighbors
+type classMutex struct {
+	sync.Mutex
+	_ [64 - unsafe.Sizeof(sync.Mutex{})]byte
+}
+
+// Lock tries many times before putting the goroutine to sleep. The mutex is held only for a moment,
+// while sleeping and waking up takes hundreds of times longer.
+func (m *classMutex) Lock() {
+	for i := 0; i < 1000; i++ {
+		if m.TryLock() {
+			return
+		}
+	}
+	m.Mutex.Lock()
+}
+
 // Allocator allocates and frees memory. Its zero value is ready for use.
 type Allocator struct {
 	Allocs        atomic.Int64 // # of allocs.
@@ -50,7 +72,7 @@ type Allocator struct {
 	SharedMmaps   atomic.Int64
 	MaxSharedSize int
 	ClassCont     int
-	classMu       []sync.Mutex // per-class mutexes for Malloc/Free parallelism
+	classMu       []classMutex // per-class mutexes for Malloc/Free parallelism
 	cap           []uint32
 	lists         []uintptr // *node - free lists per size class
 	pages         []uintptr // *page - current page per size class
@@ -99,29 +121,33 @@ func (a *Allocator) GetInfo(verbose bool) string {
 	}()
 	var pcnt, scnt, fcnt int
 	w := new(bytes.Buffer)
-	for class := range sizeClassSlotSize {
+	for class := 0; class < a.ClassCont; class++ {
 		siz := int(sizeClassSlotSize[class])
+		var pages, free int
+		for i := class; i < len(sizeClassSlotSize); i += a.ClassCont {
+			pages += int(a.pageCount[i])
+			free += int(a.freeSlots[i])
+		}
 		if verbose {
 			fmt.Fprintf(w, "%3d)  siz: %-5d   cap: %-5d  pagCnt: %-6d   freeSl: %-6d   waste: %2.1f pages\n",
-				class, siz, a.cap[class], a.pageCount[class], a.freeSlots[class],
-				float64(a.freeSlots[class])/float64(a.cap[class]))
+				class, siz, a.cap[class], pages, free, float64(free)/float64(a.cap[class]))
 		}
-		pcnt += int(a.pageCount[class])
-		scnt += int(a.pageCount[class]) * int(a.cap[class]) * siz
-		fcnt += int(a.freeSlots[class]) * siz
+		pcnt += pages
+		scnt += pages * int(a.cap[class]) * siz
+		fcnt += free * siz
 	}
 	fmt.Fprintf(w, "Bytes: %d,  Allocs: %d,  Maps: %d sh + %d pr  MaxSize: %d\n",
 		a.Bytes.Load(), a.Allocs.Load(), a.SharedMmaps.Load(), a.PrivateMmaps.Load(), a.MaxSharedSize)
 	fmt.Fprintf(w, "Page Header Size: %d,   Slot Extra Size: %d,   Page Size: %d\n",
 		headerSize, sizeIncrease, pageSize)
 	fmt.Fprintf(w, "Classes: %d,  Total slots: %d MB,  pages: %d,   free slots: %d MB,  page cache: %d\n",
-		len(sizeClassSlotSize), scnt>>20, pcnt, fcnt>>20, len(a.pageCache))
+		a.ClassCont, scnt>>20, pcnt, fcnt>>20, len(a.pageCache))
 	return w.String()
 }
 
 func NewAllocator() (a *Allocator) {
 	a = new(Allocator)
-	a.classMu = make([]sync.Mutex, len(sizeClassSlotSize))
+	a.classMu = make([]classMutex, len(sizeClassSlotSize))
 	a.cap = make([]uint32, len(sizeClassSlotSize))
 	a.lists = make([]uintptr, len(sizeClassSlotSize))
 	a.pages = make([]uintptr, len(sizeClassSlotSize))
@@ -136,7 +162,7 @@ func NewAllocator() (a *Allocator) {
 		a.cap[i] = uint32(pageAvail) / sizeClassSlotSize[i]
 	}
 
-	a.ClassCont = len(sizeClassSlotSize)
+	a.ClassCont = len(sizeClassSlotSize) / classSets
 	a.MaxSharedSize = int(sizeClassSlotSize[len(sizeClassSlotSize)-1])
 	a.pageCache = make(chan uintptr, pageCacheHigh)
 	a.classIdx = make([]byte, a.MaxSharedSize+1)
@@ -202,10 +228,14 @@ func (a *Allocator) pageCacheRefill() {
 
 func init() {
 	// add the slice header to each slot size
-	if len(sizeClassSlotSize) > 255 {
-		panic("Too many classes")
-	}
 	for i := range sizeClassSlotSize {
 		sizeClassSlotSize[i] += uint32(sizeIncrease)
+	}
+	one_set := sizeClassSlotSize
+	for i := 1; i < classSets; i++ {
+		sizeClassSlotSize = append(sizeClassSlotSize, one_set...)
+	}
+	if len(sizeClassSlotSize) > 255 {
+		panic("Too many classes")
 	}
 }

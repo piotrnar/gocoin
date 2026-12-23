@@ -442,6 +442,7 @@ func TestPackBlock(t *testing.T) {
 	if er = bl.BuildTxList(); er != nil {
 		t.Fatal(er)
 	}
+	bl.BuildTxIndex()
 	bl.BlockExtraInfo = btc.BlockExtraInfo{VerifyFlags: 123, Height: 456}
 	if got := PackBlock(bl).Unpack(); !reflect.DeepEqual(got, bl) {
 		t.Fatalf("different block after unpacking\n%+v\n%+v", got, bl)
