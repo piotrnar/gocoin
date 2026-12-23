@@ -25,6 +25,7 @@ import (
 var (
 	TCPServerStarted   bool
 	next_drop_peer     time.Time
+	next_drop_slow     time.Time
 	next_clean_hammers time.Time
 
 	NextConnectFriends time.Time = time.Now()
@@ -219,6 +220,12 @@ func (c *OneConnection) Tick(now time.Time) {
 	drop := c.drop
 	bip := len(c.GetBlockInProgress)
 	if c.X.AllHeadersReceived {
+		if !drop && doingChainSync() {
+			c.Mutex.Unlock()
+			c.GetLateBlocks(now)
+			c.Mutex.Lock()
+			bip = len(c.GetBlockInProgress)
+		}
 		if !c.X.GetBlocksDataNow && now.After(c.nextGetData) {
 			c.X.GetBlocksDataNow = true
 		}
@@ -635,12 +642,20 @@ func NetworkTick() {
 		if next_drop_peer.IsZero() {
 			next_drop_peer = now.Add(drop_peer_period)
 		} else if now.After(next_drop_peer) {
-			if drop_worst_peer() {
+			if drop_worst_peer(false) {
 				next_drop_peer = now.Add(drop_peer_period)
 			} else {
 				// If no peer dropped this time, try again sooner
 				next_drop_peer = now.Add(drop_peer_period >> 2)
 			}
+		}
+	}
+
+	// if the blocks are not coming fast enough, keep replacing the slow peers
+	if doingChainSync() && now.After(next_drop_slow) {
+		next_drop_slow = now.Add(10 * time.Second)
+		if CachedBlocksBytes.Get() < common.SyncMaxCacheBytes.Get()/2 && drop_worst_peer(true) {
+			common.CountSafe("PeerSlowReplaced")
 		}
 	}
 

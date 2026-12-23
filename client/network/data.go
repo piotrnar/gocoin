@@ -122,6 +122,12 @@ func (c *OneConnection) netBlockReceived(cmd *BCmsg) {
 	hash := btc.NewSha2Hash(b[:80])
 	//fmt.Println("got block data", hash.String())
 
+	c.Mutex.Lock()
+	if _, ok := c.GetBlockInProgress[hash.BIdx()]; ok {
+		c.blockDataGot(len(b), time.Now())
+	}
+	c.Mutex.Unlock()
+
 	bl := c.netBlockPrepare(cmd, hash)
 	if bl == nil {
 		return
@@ -330,6 +336,9 @@ func (c *OneConnection) netBlockCheckIn(bl *btc.Block, er error) (b2g *OneBlockT
 	ReceivedBlocks[idx] = orb
 	DelB2G(idx) //remove it from BlocksToGet if no more pending downloads
 
+	// we can afford downloading 2% of the data twice - more only makes it worse, if we are limited by the bandwidth
+	syncSpeed.spare = min(syncSpeed.spare+len(bl.Raw)/50, MAX_GETDATA_FORWARD_FAST)
+
 	pack = len(BlocksToGet) > 10 && len(b2g.Block.Raw) > 16*1024 &&
 		LastCommitedHeader.Height > b2g.BlockTreeNode.Height+10 &&
 		b2g.BlockTreeNode.Height > common.Last.BlockHeight()+PreloadBlocks // no point if we need it right away
@@ -461,6 +470,18 @@ func resize_fetch_arrays(mbatonce int) {
 	}
 }
 
+// blockDataGot updates the peer's speed, after we have received a block from it.
+// Make sure to call it with c.Mutex locked.
+func (c *OneConnection) blockDataGot(size int, now time.Time) {
+	c.blockDlBytes += size
+	c.blockDlTime += now.Sub(c.blockDlFrom)
+	c.blockDlFrom = now
+	if c.blockDlTime > 10*time.Second { // the older the data, the less it counts
+		c.blockDlBytes /= 2
+		c.blockDlTime /= 2
+	}
+}
+
 // updateGetDataWindow adjusts how much block data we want to have in progress for this
 // peer. During the chain sync, the faster it delivers the blocks, the more we ask for.
 func (c *OneConnection) updateGetDataWindow(size int, took time.Duration) {
@@ -476,6 +497,196 @@ func (c *OneConnection) updateGetDataWindow(size int, took time.Duration) {
 	// all the peers together shall not take more than half of the cache
 	max_window := common.SyncMaxCacheBytes.Get() / (2 * int(max(1, common.Get(&common.CFG.Net.MaxOutCons))))
 	c.getDataWindow = max(MAX_GETDATA_FORWARD, min(c.getDataWindow, max_window, MAX_GETDATA_FORWARD_FAST))
+}
+
+// nextBlockTime returns how long it should take to get one more block from this peer,
+// or zero if we do not know it yet.
+// Make sure to call it with c.Mutex locked.
+func (c *OneConnection) nextBlockTime(now time.Time) (res time.Duration) {
+	if c.blockDlBytes <= 0 || c.blockDlTime <= 0 {
+		return
+	}
+	one_block := time.Duration(float64(common.AverageBlockSize.Get()) * float64(c.blockDlTime) / float64(c.blockDlBytes))
+	res = time.Duration(len(c.GetBlockInProgress)+1) * one_block
+	if len(c.GetBlockInProgress) > 0 {
+		res += max(0, now.Sub(c.blockDlFrom)-one_block) // it has slowed down
+	}
+	return
+}
+
+// askForBlock adds the block to the "getdata" message that is about to be sent to the peer.
+// Make sure to call it with MutexRcv locked.
+func (c *OneConnection) askForBlock(b2g *OneBlockToGet, invs *bytes.Buffer, now time.Time) (in_progress int) {
+	binary.Write(invs, binary.LittleEndian, MSG_WITNESS_BLOCK)
+	invs.Write(b2g.BlockHash.Hash[:])
+	b2g.InProgress++
+	b2g.LastAsked = now
+
+	c.Mutex.Lock()
+	took := c.nextBlockTime(now)
+	if took == 0 {
+		took = max(2*time.Second, avgBlockDlTime)
+	}
+	b2g.Expected = now.Add(took)
+	if len(c.GetBlockInProgress) == 0 {
+		c.blockDlFrom = now
+	}
+	c.GetBlockInProgress[b2g.BlockHash.BIdx()] =
+		&oneBlockDl{hash: b2g.BlockHash, start: now, SentAtPingCnt: c.X.PingSentCnt}
+	in_progress = len(c.GetBlockInProgress)
+	c.Mutex.Unlock()
+	return
+}
+
+func (c *OneConnection) sendGetBlocks(cnt uint64, invs *bytes.Buffer) {
+	bu := new(bytes.Buffer)
+	btc.WriteVlen(bu, cnt)
+	c.SendRawMsg("getdata", append(bu.Bytes(), invs.Bytes()...), false)
+}
+
+// syncSpeed tells how fast the blocks are being processed. It is protected by MutexRcv.
+var syncSpeed struct {
+	since  time.Time
+	height uint32
+	rate   float64 // blocks per second
+
+	// how many more bytes we can afford downloading twice, not to be late
+	spare int
+
+	// the peer that would deliver one more block the soonest
+	best_peer *OneConnection
+	best_time time.Duration
+	best_at   time.Time
+}
+
+// blockNeededIn estimates how much time is left until we get to the block at the given height.
+// Make sure to call it with MutexRcv locked.
+func blockNeededIn(height, last_height uint32) time.Duration {
+	if height <= last_height+1 {
+		return 0
+	}
+	return time.Duration(float64(height-last_height-1) / max(1, syncSpeed.rate) * float64(time.Second))
+}
+
+// updateBestPeer returns how long it takes for the best peer to deliver one more block.
+// Make sure to call it with MutexRcv locked.
+func (c *OneConnection) updateBestPeer(took time.Duration, now time.Time) time.Duration {
+	if c == syncSpeed.best_peer || took <= syncSpeed.best_time || now.Sub(syncSpeed.best_at) > 3*PeerTickPeriod {
+		syncSpeed.best_peer, syncSpeed.best_time, syncSpeed.best_at = c, took, now
+	}
+	return syncSpeed.best_time
+}
+
+func updateSyncSpeed(height uint32, now time.Time) {
+	took := now.Sub(syncSpeed.since)
+	if took < time.Second {
+		return
+	}
+	if !syncSpeed.since.IsZero() && height >= syncSpeed.height {
+		rate := float64(height-syncSpeed.height) / took.Seconds()
+		// go down slowly, as it may be just waiting for a block
+		syncSpeed.rate = max(rate, 0.9*syncSpeed.rate+0.1*rate)
+	}
+	syncSpeed.since, syncSpeed.height = now, height
+}
+
+// GetLateBlocks asks the peer for the blocks that we are going to need soon, but which will
+// not make it on time from the peers that have been asked for them - if this one is faster.
+// A single missing block holds up all the others.
+func (c *OneConnection) GetLateBlocks(now time.Time) {
+	MutexRcv.Lock()
+	defer MutexRcv.Unlock()
+
+	last_height := common.Last.BlockHeight()
+	updateSyncSpeed(last_height, now)
+
+	lowest_height := LowestIndexToBlocksToGet.Load()
+	if lowest_height == 0 || len(BlocksToGet) == 0 {
+		return
+	}
+
+	c.Mutex.Lock()
+	in_progress := len(c.GetBlockInProgress)
+	took := c.nextBlockTime(now)
+	// a busy peer would not deliver it soon, and it would only delay the other blocks
+	max_took := 2500 * time.Millisecond
+	not_now := took == 0 || took > max_took || c.X.BlocksExpired > 0
+	if in_progress > 0 && c.blockDlTime > 0 && now.Sub(c.blockDlFrom) > max(PeerStalledAfter, took/time.Duration(in_progress+1)) {
+		// It has stopped sending, so let the others know that its blocks are going to be late
+		for idx := range c.GetBlockInProgress {
+			if v := BlocksToGet[idx]; v != nil && v.InProgress == 1 {
+				v.Expected = now.Add(max(took, v.Expected.Sub(now)))
+			}
+		}
+		not_now = true
+	}
+	c.Mutex.Unlock()
+	if not_now {
+		return
+	}
+	if took > c.updateBestPeer(took, now)*3/2+100*time.Millisecond {
+		return // leave it for the faster ones
+	}
+	one_block := took / time.Duration(in_progress+1)
+	look_ahead := took + took/2 + 500*time.Millisecond
+	avg_block_size := common.AverageBlockSize.Get()
+
+	if (c.Node.Services&btc.SERVICE_NETWORK) == 0 && c.Node.Height > LIMITED_PEER_BLOCKS {
+		lowest_height = max(lowest_height, c.Node.Height-LIMITED_PEER_BLOCKS)
+	}
+	max_height := min(c.Node.Height, LastCommitedHeader.Height, last_height+MAX_BLOCKS_FORWARD_CNT)
+	max_blocks_at_once := max(1, common.Get(&common.CFG.Net.MaxBlockAtOnce))
+
+	var cnt uint64
+	invs := new(bytes.Buffer)
+	for bh := lowest_height; bh <= max_height; bh++ {
+		needed_in := blockNeededIn(bh, last_height)
+		if needed_in > look_ahead {
+			break // there is still time to ask for it later
+		}
+		is_next := bh == last_height+1
+		for _, idx := range IndexToBlocksToGet[bh] {
+			v := BlocksToGet[idx]
+			if v.InProgress >= max_blocks_at_once || len(v.OnlyFetchFrom) != 0 {
+				continue
+			}
+			if took > max_took || in_progress >= MAX_PEERS_BLOCKS_IN_PROGRESS {
+				break
+			}
+			if v.InProgress == 0 && !is_next {
+				continue // GetBlockData() will take care of it
+			}
+			if v.InProgress > 0 {
+				if !is_next && (v.InProgress > 1 || syncSpeed.spare < avg_block_size) {
+					continue
+				}
+				if expected_in := v.Expected.Sub(now); expected_in < -250*time.Millisecond {
+					// it is late already, so there is no telling when it comes
+					if v.InProgress > 1 && -expected_in < took {
+						continue
+					}
+				} else if expected_in <= needed_in || expected_in <= took+took/4 {
+					continue
+				}
+			}
+			c.Mutex.Lock()
+			_, ok := c.GetBlockInProgress[idx]
+			c.Mutex.Unlock()
+			if ok {
+				continue
+			}
+			if v.InProgress > 0 {
+				common.CountSafe("BlockLateAsk")
+				syncSpeed.spare = max(0, syncSpeed.spare-avg_block_size)
+			}
+			in_progress = c.askForBlock(v, invs, now)
+			took += one_block
+			cnt++
+		}
+	}
+	if cnt > 0 {
+		c.sendGetBlocks(cnt, invs)
+	}
 }
 
 // blockOverdueTime returns the time after which, during the chain sync, a block that is
@@ -506,7 +717,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		return
 	}
 	cbip := len(c.GetBlockInProgress)
-	fast_peer := c.X.BlockDowloadTime != 0 && c.X.BlockDowloadTime <= avgBlockDlTime
+	next_block_time := c.nextBlockTime(time.Now())
 	c.Mutex.Unlock()
 
 	if cbip >= MAX_PEERS_BLOCKS_IN_PROGRESS {
@@ -563,6 +774,14 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	}
 	max_blocks_forward := max_height - last_block_height
 	max_blocks_forward_decrease := (max_blocks_forward / 2) / max_blocks_at_once
+	if doingChainSync() && cbip == 0 && next_block_time > 2*syncSpeed.best_time &&
+		time.Since(syncSpeed.best_at) < 3*PeerTickPeriod && next_block_time > blockNeededIn(max_height, last_block_height) {
+		// This peer is so slow that we would have to get each of its blocks from another one
+		Fetch.Nothing++
+		common.CountSafe("BlockPeerTooSlow")
+		c.nextGetData = time.Now().Add(1 * time.Second)
+		return
+	}
 	invs := new(bytes.Buffer)
 	var cnt_in_progress uint32
 	var lowest_found *OneBlockToGet
@@ -585,33 +804,7 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	}
 	scan_from := lowest_height
 
-	var overdue_block *OneBlockToGet
-	if syncing && fast_peer {
-		// An overdue block that we will need soon goes first, as it would hold up all the others
-	find_overdue:
-		for bh := scan_from; bh <= min(max_height_limit, last_block_height+max_blocks_forward/4); bh++ {
-			for _, idx := range IndexToBlocksToGet[bh] {
-				v := BlocksToGet[idx]
-				if v.InProgress == 0 || v.InProgress >= max_blocks_at_once || len(v.OnlyFetchFrom) != 0 || !can_ask_again(v) {
-					continue
-				}
-				c.Mutex.Lock()
-				_, ok := c.GetBlockInProgress[idx]
-				c.Mutex.Unlock()
-				if !ok {
-					common.CountSafe("BlockOverdueAsk")
-					overdue_block = v
-					break find_overdue
-				}
-			}
-		}
-	}
-
 	for {
-		if overdue_block != nil {
-			lowest_found, overdue_block = overdue_block, nil
-			goto found_it
-		}
 		if max_height > max_height_limit {
 			max_height = max_height_limit
 		}
@@ -659,17 +852,8 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 	found_it:
 		Fetc.C[lowest_found.InProgress]++
 
-		binary.Write(invs, binary.LittleEndian, MSG_WITNESS_BLOCK)
-		invs.Write(lowest_found.BlockHash.Hash[:])
-		lowest_found.InProgress++
-		lowest_found.LastAsked = now
+		cbip = c.askForBlock(lowest_found, invs, now)
 		cnt++
-
-		c.Mutex.Lock()
-		c.GetBlockInProgress[lowest_found.BlockHash.BIdx()] =
-			&oneBlockDl{hash: lowest_found.BlockHash, start: time.Now(), SentAtPingCnt: c.X.PingSentCnt}
-		cbip = len(c.GetBlockInProgress)
-		c.Mutex.Unlock()
 
 		if cbip >= MAX_PEERS_BLOCKS_IN_PROGRESS {
 			Fetch.ReachMaxCnt++
@@ -697,11 +881,8 @@ func (c *OneConnection) GetBlockData() (yes bool) {
 		return
 	}
 
-	bu := new(bytes.Buffer)
-	btc.WriteVlen(bu, uint64(cnt))
-	pl := append(bu.Bytes(), invs.Bytes()...)
 	//fmt.Println(c.ConnID, "fetching", cnt, "new blocks ->", cbip)
-	c.SendRawMsg("getdata", pl, false)
+	c.sendGetBlocks(cnt, invs)
 	yes = true
 
 	// we don't set c.nextGetData here, as it will be done in tick.go after "block" message

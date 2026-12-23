@@ -156,7 +156,9 @@ func GetSortedConnections() (list SortedConnections, any_ping bool) {
 }
 
 // drop_worst_peer should be called only when OutConsActive >= MaxOutCons.
-func drop_worst_peer() (dropped bool) {
+// With only_slow (for the chain sync) it drops only a peer which within the last minute
+// has delivered less than half of the average, but it does not wait for its immunity to end.
+func drop_worst_peer(only_slow bool) (dropped bool) {
 	var list SortedConnections
 	var any_ping bool
 
@@ -169,10 +171,18 @@ func drop_worst_peer() (dropped bool) {
 	}
 
 	immunity_minutes := ImmunityMinutes()
+	var slow_below int
+	if only_slow {
+		immunity_minutes = 1
+		for _, v := range list {
+			slow_below += v.BlockCount
+		}
+		slow_below /= 2 * len(list)
+	}
 	in_dropped := InConsActive < common.Get(&common.CFG.Net.MaxInCons)-2
 	out_dropped := OutConsActive < common.Get(&common.CFG.Net.MaxOutCons)-2
 	for _, v := range list {
-		if in_dropped && out_dropped {
+		if in_dropped && out_dropped || only_slow && v.BlockCount >= slow_below {
 			return
 		}
 
@@ -189,7 +199,7 @@ func drop_worst_peer() (dropped bool) {
 		if v.MinutesOnline < immunity_minutes {
 			continue
 		}
-		if v.Special {
+		if v.Special || v.Conn.drop {
 			continue
 		}
 

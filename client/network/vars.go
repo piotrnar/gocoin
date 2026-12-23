@@ -52,6 +52,10 @@ const (
 	// another peer for a block that is already being downloaded (see blockOverdueTime).
 	BlockOverdueAfter = 5 * time.Second
 
+	// PeerStalledAfter is the shortest time without getting any block from a peer, after which
+	// its blocks may be asked from another one (during the chain sync).
+	PeerStalledAfter = 750 * time.Millisecond
+
 	// PreloadBlocks is how many of the next blocks we want to have unpacked, so the main thread does not wait for them.
 	PreloadBlocks = 8
 )
@@ -60,6 +64,7 @@ type OneBlockToGet struct {
 	Started   time.Time
 	TmPreproc time.Time
 	LastAsked time.Time // when we have last sent "getdata" for this block
+	Expected  time.Time // when we expect the block to arrive (only used during the chain sync)
 	*btc.Block
 	*chain.BlockTreeNode
 	// OnlyFetchFrom holds peersdb.PeerAddr.UniqID() of the peers that announced this

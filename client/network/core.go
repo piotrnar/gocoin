@@ -193,6 +193,9 @@ type OneConnection struct {
 	GetMP              chan bool
 	counters           map[string]uint64
 	GetBlockInProgress map[btc.BIDX]*oneBlockDl
+	blockDlBytes       int           // blockDlBytes / blockDlTime is how fast the peer
+	blockDlTime        time.Duration // ... has recently been sending us blocks
+	blockDlFrom        time.Time     // when it started sending us the current block
 	why_disconnected   string
 	ban_reason         string
 

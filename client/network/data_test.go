@@ -24,6 +24,8 @@ func resetB2G() {
 	clear(DiscardedBlocks)
 	LowestIndexToBlocksToGet.Store(0)
 	avgBlockDlTime = 0
+	syncSpeed.best_peer = nil
+	syncSpeed.best_at = time.Time{}
 	common.AverageBlockSize.Store(testAvgBlock)
 	common.SyncMaxCacheBytes.Store(2000 << 20)
 	common.CFG.Net.MaxBlockAtOnce = 3
@@ -92,41 +94,196 @@ func TestGetBlockDataRefill(t *testing.T) {
 	}
 }
 
-// TestGetBlockDataOverdue checks when a block in progress gets asked from another peer.
-func TestGetBlockDataOverdue(t *testing.T) {
+// testSpeed makes the peer to have been sending us that many bytes per second.
+func (c *OneConnection) testSpeed(speed int) {
+	c.blockDlBytes, c.blockDlTime, c.blockDlFrom = 5*speed, 5*time.Second, time.Now()
+}
+
+func TestPeerSpeed(t *testing.T) {
+	c := testPeer()
+	now := time.Now()
+	if c.nextBlockTime(now) != 0 {
+		t.Fatal("speed of a new peer shall not be known")
+	}
+	c.blockDlFrom = now
+	for i := 0; i < 100; i++ { // slow at the beginning
+		now = now.Add(time.Second)
+		c.blockDataGot(testAvgBlock/10, now)
+	}
+	if took := c.nextBlockTime(now); took.Round(time.Millisecond) != 10*time.Second {
+		t.Fatal("wrong time for a slow peer:", took)
+	}
+	for i := 0; i < 100; i++ { // ... and then fast
+		now = now.Add(time.Second)
+		c.blockDataGot(testAvgBlock, now)
+	}
+	if took := c.nextBlockTime(now); took < time.Second || took > 1100*time.Millisecond {
+		t.Fatal("wrong time after speeding up:", took)
+	}
+	// it has to deliver the previous blocks first
+	c.GetBlockInProgress[btc.BIDX{1}] = &oneBlockDl{}
+	if took := c.nextBlockTime(now); took < 2*time.Second || took > 2200*time.Millisecond {
+		t.Fatal("wrong time with a block in progress:", took)
+	}
+	// ... and nothing has been coming for a while
+	if took := c.nextBlockTime(now.Add(10 * time.Second)); took < 10*time.Second {
+		t.Fatal("wrong time for a stalled peer:", took)
+	}
+}
+
+// TestGetLateBlocks checks when a block in progress gets asked from another peer.
+func TestGetLateBlocks(t *testing.T) {
 	fakeB2G(1000)
 	slow, fast := testPeer(), testPeer()
+	slow.testSpeed(500e3)
+	fast.testSpeed(testAvgBlock) // one block per second
 	slow.GetBlockData()
 	idx := IndexToBlocksToGet[1001][0]
 	b2g := BlocksToGet[idx]
-	avgBlockDlTime = 10 * time.Second
-	fast.X.BlockDowloadTime = time.Second
+	if exp := time.Until(b2g.Expected); exp < 3*time.Second || exp > 3300*time.Millisecond {
+		t.Fatal("wrong expected time:", exp)
+	}
 
-	ask := func(ago time.Duration) (yes bool) {
+	spare := int(testAvgBlock)
+	// ask tells if the block at the given height gets asked from the fast peer
+	ask := func(last uint32, expected time.Duration) (yes bool) {
+		common.Last.SetBlock(&chain.BlockTreeNode{Height: last})
 		clear(fast.GetBlockInProgress)
-		b2g.LastAsked = time.Now().Add(-ago)
-		fast.GetBlockData()
+		fast.blockDlFrom = time.Now()
+		b2g.InProgress = 1
+		b2g.Expected = time.Now().Add(expected)
+		syncSpeed.rate, syncSpeed.since, syncSpeed.spare = 100, time.Now(), spare
+		for _, v := range BlocksToGet { // only test this one
+			if v != b2g {
+				v.InProgress = 3
+			}
+		}
+		fast.GetLateBlocks(time.Now())
 		_, yes = fast.GetBlockInProgress[idx]
+		if yes != (b2g.InProgress == 2) || len(fast.GetBlockInProgress) > 1 {
+			t.Fatal("incorrect state of the block", b2g.InProgress, len(fast.GetBlockInProgress))
+		}
 		return
 	}
-	if ask(15 * time.Second) {
-		t.Fatal("asked again too early for a slow connection")
+	if !ask(1000, 3*time.Second) {
+		t.Fatal("the next block not asked from a faster peer")
 	}
-	if !ask(21 * time.Second) {
+	if took := time.Until(b2g.Expected); took > time.Second || took < 900*time.Millisecond {
+		t.Fatal("expected time not updated:", took)
+	}
+	if ask(1000, 1100*time.Millisecond) {
+		t.Fatal("asked from a peer that is not going to be faster")
+	}
+	if !ask(1000, -2*time.Second) {
 		t.Fatal("overdue block not asked from another peer")
 	}
-	if b2g.InProgress != 2 || time.Since(b2g.LastAsked) > time.Second {
-		t.Fatal("incorrect state of the block", b2g.InProgress, b2g.LastAsked)
+	if ask(1000, -100*time.Millisecond) {
+		t.Fatal("asked again, though it should be here any moment")
 	}
+	if ask(850, 1400*time.Millisecond) { // needed in 1.5 second
+		t.Fatal("asked again, though it will make it on time")
+	}
+	if !ask(850, 3*time.Second) {
+		t.Fatal("block that will be late not asked from a faster peer")
+	}
+	if ask(700, 5*time.Second) { // needed in 3 seconds
+		t.Fatal("asked again too early")
+	}
+	if !ask(850, -300*time.Millisecond) {
+		t.Fatal("block that is already late not asked, though there is time for it")
+	}
+	// the slow peer stops sending
+	b2g.InProgress = 1
+	b2g.Expected = time.Now().Add(time.Second)
+	slow.blockDlFrom = time.Now().Add(-6 * time.Second)
+	slow.GetLateBlocks(time.Now())
+	if exp := time.Until(b2g.Expected); exp < 3*time.Second {
+		t.Fatal("block of a stalled peer still expected in", exp)
+	}
+	spare = 0
+	if ask(850, 3*time.Second) {
+		t.Fatal("too much data downloaded twice")
+	}
+	if !ask(1000, 3*time.Second) {
+		t.Fatal("the next block must always be asked")
+	}
+	faster := testPeer()
+	faster.testSpeed(10 * testAvgBlock)
+	faster.GetLateBlocks(time.Now())
+	if b2g.InProgress = 1; len(faster.GetBlockInProgress) != 0 && ask(1000, 3*time.Second) {
+		t.Fatal("asked from a peer that is not the fastest one")
+	}
+	syncSpeed.best_at = time.Time{}
+	b2g.OnlyFetchFrom = []uint64{1}
+	if ask(1000, 3*time.Second) {
+		t.Fatal("asked from a peer that has not announced it")
+	}
+	b2g.OnlyFetchFrom = nil
+	fast.X.BlocksExpired = 1
+	if ask(1000, 3*time.Second) {
+		t.Fatal("asked from a peer that had failed to deliver")
+	}
+	common.Last.SetBlock(&chain.BlockTreeNode{Height: 1000})
+
+	// All the blocks are late, but the peer cannot get more than it is able to deliver soon
+	fakeB2G(1000)
+	for i := 0; i < 5; i++ {
+		slow = testPeer()
+		slow.testSpeed(500e3)
+		slow.GetBlockData()
+	}
+	for _, v := range BlocksToGet {
+		v.InProgress = 1
+		v.Expected = time.Now().Add(-time.Minute)
+	}
+	fast = testPeer()
+	fast.testSpeed(2 * testAvgBlock) // half a second for each
+	syncSpeed.spare = 1e9
+	for i := 0; i < 100; i++ {
+		fast.GetLateBlocks(time.Now())
+	}
+	if cnt := len(fast.GetBlockInProgress); cnt != 5 {
+		t.Fatal("late blocks asked from one peer:", cnt)
+	}
+
+	// Do not bother with a peer that would not make it on time, if there is a much faster one
+	fakeB2G(1000)
+	common.SyncMaxCacheBytes.Store(1e9)
+	syncSpeed.rate, syncSpeed.since = 100, time.Now()
+	fast = testPeer()
+	fast.updateBestPeer(100*time.Millisecond, time.Now())
+	slow = testPeer()
+	slow.testSpeed(testAvgBlock / 5) // needs 5 seconds, while we have 6 seconds of blocks
+	if !slow.GetBlockData() {
+		t.Fatal("block not asked from a slow peer")
+	}
+	slow = testPeer()
+	slow.testSpeed(testAvgBlock / 20) // needs 20 seconds
+	if slow.GetBlockData() {
+		t.Fatal("block asked from a peer that is too slow")
+	}
+	syncSpeed.best_at = time.Time{} // the fast one is gone
+	if !slow.GetBlockData() {
+		t.Fatal("block not asked from the only peer")
+	}
+	common.SyncMaxCacheBytes.Store(2000 << 20)
 
 	// nothing left except for the blocks in progress
 	fakeB2G(2)
-	testPeer().GetBlockData()
+	slow = testPeer()
+	slow.testSpeed(testAvgBlock)
+	slow.GetBlockData()
 	if fast = testPeer(); fast.GetBlockData() {
 		t.Fatal("block downloaded twice for no reason")
 	}
 	if time.Until(fast.nextGetData) > time.Second {
 		t.Fatal("peer sleeps for too long")
+	}
+	for _, v := range BlocksToGet {
+		v.LastAsked = time.Now().Add(-BlockOverdueAfter - time.Second)
+	}
+	if !fast.GetBlockData() {
+		t.Fatal("overdue blocks not asked from an idle peer")
 	}
 	common.BlockChainSynchronized.Store(true)
 	defer common.BlockChainSynchronized.Store(false)
@@ -513,4 +670,44 @@ func TestBlocksReady(t *testing.T) {
 		t.Error("ready", got, "with one block in the cache")
 	}
 	CachedBlocksDel(rec)
+}
+
+// TestDropSlowPeer checks which peers get replaced when the blocks are not coming fast enough.
+func TestDropSlowPeer(t *testing.T) {
+	old_cons, old_cnt := OpenCons, OutConsActive
+	defer func() {
+		OpenCons, OutConsActive = old_cons, old_cnt
+	}()
+	now := time.Now()
+	add := func(blocks int, online time.Duration) *OneConnection {
+		c := testPeer()
+		c.X.VersionReceived = true
+		c.X.ConnectedAt = now.Add(-online)
+		c.X.BlockDowloadTime = time.Second
+		for i := 0; i < blocks; i++ {
+			c.blocksreceived = append(c.blocksreceived, now)
+		}
+		OpenCons[uint64(len(OpenCons))] = c
+		return c
+	}
+
+	OpenCons = make(map[uint64]*OneConnection)
+	OutConsActive = common.Get(&common.CFG.Net.MaxOutCons)
+	add(100, time.Hour)
+	add(60, time.Hour)
+	fresh := add(0, 30*time.Second)
+	slow := add(10, 90*time.Second)
+	if !drop_worst_peer(true) || !slow.drop || fresh.drop {
+		t.Fatal("the slow peer shall be dropped, but not the one that has just connected")
+	}
+	if drop_worst_peer(true) {
+		t.Fatal("no other peer is slow enough")
+	}
+
+	OpenCons = make(map[uint64]*OneConnection)
+	add(0, time.Hour)
+	add(0, time.Hour)
+	if drop_worst_peer(true) {
+		t.Fatal("dropped a peer, when nobody was sending blocks")
+	}
 }
