@@ -16,6 +16,7 @@
 * Lib/btc: faster parsing of transactions - the scripts and the witness data are no longer copied, but point to the raw transaction, which also lowers the memory usage (so more transactions fit in the mempool, within the same "TXPool.MaxSizeMB")
 * Lib/Script: verifying scripts has about half of the previous overhead on top of the signature checks - much less memory is allocated, old type transactions with many inputs are hashed without re-allocating them for each signature, and OP_CHECKMULTISIG calculates the hash once per signature (not for each public key it tries)
 * Lib/chain: scripts of a block are handed out to the CPU cores in packs, which keeps them busier when verifying untrusted blocks
+* Client/PeersDB: updated DNS seeds to match the latest from Bitcoin Core
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses
