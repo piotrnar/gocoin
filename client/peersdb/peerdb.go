@@ -590,23 +590,20 @@ func InitPeers(dir string) {
 			switch common.DefaultTcpPort {
 			case 8333: // mainnet
 				initSeeds([]string{
-					"seed.bitcoin.sipa.be",
 					"dnsseed.bluematt.me",
-					"seed.bitcoinstats.com",
 					"seed.bitcoin.jonasschnelli.ch",
 					"seed.btc.petertodd.net",
 					"seed.bitcoin.sprovoost.nl",
 					"dnsseed.emzy.de",
 					"seed.bitcoin.wiz.biz",
-					"seed.mainnet.achownodes.xyz",
+					"seed.mainnet.achownodes.org",
 				}, 8333)
 			case 18333: // testnet3
 				initSeeds([]string{
 					"testnet-seed.bitcoin.jonasschnelli.ch",
 					"seed.tbtc.petertodd.net",
-					"seed.testnet.bitcoin.sprovoost.nl",
 					"testnet-seed.bluematt.me",
-					"seed.testnet.achownodes.xyz",
+					"seed.testnet.achownodes.org",
 				}, 18333)
 			case 48333: // testnet4
 				initSeeds([]string{
