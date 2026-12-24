@@ -14,6 +14,8 @@
 * Lib/Utxo: faster updating of the UTXO db when committing a block - spent outputs are cut out from the records without decoding them, parallel tasks do not get stuck on each other's locks
 * Lib/others/memory: each size class is split into 4 independent ones, so allocating and freeing memory for UTXO records scales better with the number of CPU cores (at a cost of up to about 100MB of memory)
 * Lib/btc: faster parsing of transactions - the scripts and the witness data are no longer copied, but point to the raw transaction, which also lowers the memory usage (so more transactions fit in the mempool, within the same "TXPool.MaxSizeMB")
+* Lib/Script: verifying scripts has about half of the previous overhead on top of the signature checks - much less memory is allocated, old type transactions with many inputs are hashed without re-allocating them for each signature, and OP_CHECKMULTISIG calculates the hash once per signature (not for each public key it tries)
+* Lib/chain: scripts of a block are handed out to the CPU cores in packs, which keeps them busier when verifying untrusted blocks
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses

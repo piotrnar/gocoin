@@ -188,28 +188,38 @@ func (t *Tx) Serialize() []byte {
 	return t.appendSerialized(make([]byte, 0, t.serializedSize(false)), false)
 }
 
+var sigHashBufs = sync.Pool{New: func() any { return new([]byte) }}
+
 // SignatureHash returns the transaction's hash, that is about to get signed/verified.
 func (t *Tx) SignatureHash(scriptCode []byte, nIn int, hashType int32) []byte {
 	// Remove any OP_CODESEPARATOR
-	var idx int
-	var nd []byte
-	for idx < len(scriptCode) {
-		op, _, n, e := GetOpcode(scriptCode[idx:])
-		if e != nil {
-			break
+	if bytes.IndexByte(scriptCode, 0xab) >= 0 {
+		var idx int
+		var nd []byte
+		for idx < len(scriptCode) {
+			op, _, n, e := GetOpcode(scriptCode[idx:])
+			if e != nil {
+				break
+			}
+			if op != 0xab {
+				nd = append(nd, scriptCode[idx:idx+n]...)
+			}
+			idx += n
 		}
-		if op != 0xab {
-			nd = append(nd, scriptCode[idx:idx+n]...)
-		}
-		idx += n
+		scriptCode = nd
 	}
-	scriptCode = nd
 
 	ht := hashType & 0x1f
 
 	// Build the whole preimage in one buffer and then hash it
 	le := binary.LittleEndian
-	b := make([]byte, 0, t.serializedSize(false)+len(scriptCode)+8)
+	// (it may be big and it is needed for each signature, so do not allocate it every time)
+	buf := sigHashBufs.Get().(*[]byte)
+	b := (*buf)[:0]
+	defer func() {
+		*buf = b
+		sigHashBufs.Put(buf)
+	}()
 
 	b = le.AppendUint32(b, t.Version)
 
@@ -812,7 +822,7 @@ func (tx *Tx) WitnessSigHash(scriptCode []byte, amount uint64, nIn int, hashType
 		}
 	}
 
-	b := make([]byte, 0, 4+32+32+36+9+len(scriptCode)+8+4+32+4+4)
+	b := make([]byte, 0, 512) // big enough for most of the scripts, not to use the heap
 	b = le.AppendUint32(b, tx.Version)
 	b = append(b, hashPrevouts...)
 	b = append(b, hashSequence...)

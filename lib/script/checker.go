@@ -94,15 +94,7 @@ func (c *SigChecker) evalChecksigPreTapscript(vchSig, vchPubKey, p []byte, pbegi
 	}
 
 	if len(vchSig) > 0 {
-		var sh []byte
-		if sigversion == SIGVERSION_WITNESS_V0 {
-			if DBG_SCR {
-				fmt.Println("getting WitnessSigHash error")
-			}
-			sh = c.Tx.WitnessSigHash(scriptCode, c.Amount, c.Idx, int32(vchSig[len(vchSig)-1]))
-		} else {
-			sh = c.Tx.SignatureHash(scriptCode, c.Idx, int32(vchSig[len(vchSig)-1]))
-		}
+		sh := c.sigHash(scriptCode, vchSig, sigversion)
 		if DBG_SCR {
 			fmt.Println("EcdsaVerify", hex.EncodeToString(sh))
 			fmt.Println(" key:", hex.EncodeToString(vchPubKey))
@@ -127,21 +119,13 @@ func (c *SigChecker) evalChecksigPreTapscript(vchSig, vchPubKey, p []byte, pbegi
 	return
 }
 
-func (c *SigChecker) verifyECDSA(data, sig, pubkey []byte, sigversion int) bool {
-	if len(sig) == 0 {
-		return false
-	}
-
-	nHashType := int32(sig[len(sig)-1])
-
-	var sh []byte
-
+// sigHash returns the hash signed by the given (not empty) pre-tapscript signature
+func (c *SigChecker) sigHash(scriptCode, sig []byte, sigversion int) []byte {
+	hash_type := int32(sig[len(sig)-1])
 	if sigversion == SIGVERSION_WITNESS_V0 {
-		sh = c.Tx.WitnessSigHash(data, c.Amount, c.Idx, nHashType)
-	} else {
-		sh = c.Tx.SignatureHash(data, c.Idx, nHashType)
+		return c.Tx.WitnessSigHash(scriptCode, c.Amount, c.Idx, hash_type)
 	}
-	return btc.EcdsaVerify(pubkey, sig, sh)
+	return c.Tx.SignatureHash(scriptCode, c.Idx, hash_type)
 }
 
 func (c *SigChecker) CheckSchnorrSignature(sig, pubkey []byte, sigversion int, execdata *btc.ScriptExecutionData) bool {

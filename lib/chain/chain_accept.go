@@ -143,6 +143,7 @@ type blockTx struct {
 	outs_sum uint64        // total value of the outputs
 	ins_sum  atomic.Uint64 // total value of the inputs
 	ins_left atomic.Int32  // number of the inputs not processed yet
+	trusted  bool          // no need to verify the scripts (set only for untrusted blocks)
 }
 
 // blockInput is an input of a block's transaction
@@ -446,30 +447,6 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 	check_seq_locks := (bl.VerifyFlags & script.VER_CSV) != 0
 	check_bip30 := !bl.Trusted.Get() && ch.enforceBIP30(changes.Height, bl.Hash)
 
-	var wg sync.WaitGroup
-	var wait4compl bool
-	var ver_err_cnt uint32
-
-	// The scripts are verified by a fixed number of workers (started when the first one is needed)
-	type verJob struct {
-		tx  *btc.Tx
-		idx int
-	}
-	var ver_jobs chan verJob
-	var ver_abort atomic.Bool
-
-	defer func() { // this is for when it returns from inside the range bl.Txs loop
-		if ver_jobs != nil {
-			if e != nil {
-				ver_abort.Store(true) // the block is invalid anyway, so skip the scripts still waiting
-			}
-			close(ver_jobs) // this makes the workers exit, after they are done with the queue
-		}
-		if wait4compl {
-			wg.Wait()
-		}
-	}()
-
 	// BIP30 - do not allow overwriting of a transaction that still has unspent outputs
 	if check_bip30 {
 		for _, tx := range bl.Txs {
@@ -509,6 +486,7 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 	if !bl.Trusted.Get() {
 		for i, tx := range bl.Txs[1:] {
 			tx_trusted := TrustedTxChecker != nil && TrustedTxChecker(tx)
+			buf.txs[i+1].trusted = tx_trusted
 			if !tx_trusted {
 				tx.Spent_outputs = make([]*btc.TxOut, len(tx.TxIn))
 			}
@@ -530,38 +508,30 @@ func (ch *Chain) commitTxs(bl *btc.Block, changes *utxo.BlockChanges) (sigopscos
 					seq_locks.add(in.Sequence, coin_height)
 				}
 			}
-
-			// second, verify the scrips:
-			if !tx_trusted { // run VerifyTxScript() in parallel tasks
-				if ver_jobs == nil {
-					workers := runtime.GOMAXPROCS(0)
-					ver_jobs = make(chan verJob, 16*workers)
-					for ; workers > 0; workers-- {
-						go func() {
-							for job := range ver_jobs {
-								tx, i := job.tx, job.idx
-								if !ver_abort.Load() && !script.VerifyTxScript(tx.Spent_outputs[i].Pk_script,
-									&script.SigChecker{Amount: tx.Spent_outputs[i].Value, Idx: i, Tx: tx}, bl.VerifyFlags) {
-									atomic.AddUint32(&ver_err_cnt, 1)
-								}
-								wg.Done()
-							}
-						}()
-					}
-				}
-				wait4compl = true
-				for j := range tx.TxIn {
-					wg.Add(1)
-					ver_jobs <- verJob{tx: tx, idx: j}
-				}
-			}
 		}
 
-		wait4compl = false
-		wg.Wait()
-		if ver_err_cnt > 0 {
-			fmt.Println("VerifyScript failed", ver_err_cnt, "time (s)")
-			e = errors.New(fmt.Sprint("VerifyScripts failed ", ver_err_cnt, "time (s)"))
+		// second, verify the scripts
+		var ver_err_cnt atomic.Uint32
+		ins_before := bl.TxIndex.InsBefore
+		sys.Parallel(len(buf.inputs), 4, 4, func(from, to int) {
+			tx_idx := sort.Search(len(bl.Txs), func(i int) bool { return ins_before[i+1] > from })
+			for i := from; i < to; i++ {
+				for i >= ins_before[tx_idx+1] {
+					tx_idx++
+				}
+				if buf.txs[tx_idx].trusted {
+					continue
+				}
+				out := buf.inputs[i].out
+				if !script.VerifyTxScript(out.Pk_script, &script.SigChecker{Amount: out.Value,
+					Idx: i - ins_before[tx_idx], Tx: bl.Txs[tx_idx]}, bl.VerifyFlags) {
+					ver_err_cnt.Add(1)
+				}
+			}
+		})
+		if cnt := ver_err_cnt.Load(); cnt > 0 {
+			fmt.Println("VerifyScript failed", cnt, "time (s)")
+			e = errors.New(fmt.Sprint("VerifyScripts failed ", cnt, "time (s)"))
 			return
 		}
 		if check_seq_locks {

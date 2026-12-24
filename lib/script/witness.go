@@ -109,14 +109,12 @@ func (checker *SigChecker) VerifyWitnessProgram(witness *witness_ctx, witversion
 			}
 			stack.copy_from(&witness.stack)
 			scriptPubKey = stack.pop()
-			sha := sha256.New()
-			sha.Write(scriptPubKey)
-			sum := sha.Sum(nil)
-			if !bytes.Equal(program, sum) {
+			sum := sha256.Sum256(scriptPubKey)
+			if !bytes.Equal(program, sum[:]) {
 				if DBG_ERR {
 					fmt.Println("32-SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH")
 					fmt.Println(hex.EncodeToString(program))
-					fmt.Println(hex.EncodeToString(sum))
+					fmt.Println(hex.EncodeToString(sum[:]))
 					fmt.Println(hex.EncodeToString(scriptPubKey))
 				}
 				return false
@@ -221,22 +219,6 @@ func (checker *SigChecker) VerifyWitnessProgram(witness *witness_ctx, witversion
 	// There is intentionally no return statement here, to be able to use "control reaches end of non-void function" warnings to detect gaps in the logic above.
 }
 
-func lexicographical_compare(d1, d2 []byte) bool {
-	first1, first2 := 0, 0
-	last1, last2 := len(d1), len(d2)
-	for first1 != last1 {
-		if first2 == last2 || d2[first2] < d1[first1] {
-			return false
-		}
-		if d1[first1] < d2[first2] {
-			return true
-		}
-		first1++
-		first2++
-	}
-	return first2 != last2
-}
-
 // (control, program, script_bytes, execdata.M_tapleaf_hash)
 func VerifyTaprootCommitment(control, program, script []byte, tapleaf_hash *[]byte) bool {
 	path_len := (len(control) - TAPROOT_CONTROL_BASE_SIZE) / TAPROOT_CONTROL_NODE_SIZE
@@ -255,25 +237,21 @@ func VerifyTaprootCommitment(control, program, script []byte, tapleaf_hash *[]by
 	// Compute the Merkle root from the leaf and the provided path.
 	k := *tapleaf_hash
 	for i := 0; i < path_len; i++ {
-		ss_branch := btc.Hasher(btc.HASHER_TAPBRANCH)
 		tmp := TAPROOT_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE*i
 		node := control[tmp : tmp+TAPROOT_CONTROL_NODE_SIZE]
 
-		if lexicographical_compare(k, node) {
-			ss_branch.Write(k)
-			ss_branch.Write(node)
+		var h [32]byte
+		if bytes.Compare(k, node) < 0 {
+			h = btc.TaggedHash(btc.HASHER_TAPBRANCH, k, node)
 		} else {
-			ss_branch.Write(node)
-			ss_branch.Write(k)
+			h = btc.TaggedHash(btc.HASHER_TAPBRANCH, node, k)
 		}
-		k = ss_branch.Sum(nil)
+		k = h[:]
 	}
 
 	// Compute the tweak from the Merkle root and the internal pubkey.
-	sha = btc.Hasher(btc.HASHER_TAPTWEAK)
-	sha.Write(p)
-	sha.Write(k)
-	k = sha.Sum(nil)
+	tweak := btc.TaggedHash(btc.HASHER_TAPTWEAK, p, k)
+	k = tweak[:]
 	// Verify that the output pubkey matches the tweaked internal pubkey, after correcting for parity.
 	return btc.CheckPayToContract(q, p, k, (control[0]&1) != 0)
 }

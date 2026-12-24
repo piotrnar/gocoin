@@ -119,7 +119,7 @@ func (tx *Tx) TaprootSigHash(execdata *ScriptExecutionData, in_pos int, hash_typ
 	}
 	tx.hashLock.Unlock()
 
-	b := make([]byte, 0, 256+len(tx.Spent_outputs[in_pos].Pk_script))
+	b := make([]byte, 0, 384)
 
 	b = append(b, 0) // EPOCH
 	b = append(b, hash_type)
@@ -174,7 +174,6 @@ func (tx *Tx) TaprootSigHash(execdata *ScriptExecutionData, in_pos int, hash_typ
 		b = le.AppendUint32(b, execdata.M_codeseparator_pos)
 	}
 
-	sha := Hasher(HASHER_TAPSIGHASH)
-	sha.Write(b)
-	return sha.Sum(nil)
+	h := TaggedHash(HASHER_TAPSIGHASH, b)
+	return h[:]
 }

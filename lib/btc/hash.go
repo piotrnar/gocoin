@@ -19,6 +19,7 @@ const (
 var (
 	hash_tags = []string{"TapSighash", "TapLeaf", "TapBranch", "TapTweak"}
 	hashers   [HASHER_TAPTWEAK + 1][]byte
+	tag_pads  [HASHER_TAPTWEAK + 1][64]byte // what goes in front of the data being hashed
 )
 
 func _TaggedHash(tag string) hash.Hash {
@@ -38,8 +39,21 @@ func Hasher(idx int) hash.Hash {
 	return s
 }
 
+// TaggedHash returns the same as writing all the data to Hasher(idx), but for short data it is faster.
+func TaggedHash(idx int, data ...[]byte) [32]byte {
+	b := append(make([]byte, 0, 512), tag_pads[idx][:]...)
+	for _, d := range data {
+		b = append(b, d...)
+	}
+	return sha256.Sum256(b)
+}
+
 func init() {
 	for i, t := range hash_tags {
+		tag := sha256.Sum256([]byte(t))
+		copy(tag_pads[i][:32], tag[:])
+		copy(tag_pads[i][32:], tag[:])
+
 		sha := _TaggedHash(t)
 		marshaler, _ := sha.(encoding.BinaryMarshaler)
 		hashers[i], _ = marshaler.MarshalBinary()
@@ -61,9 +75,8 @@ func Sha2Sum(b []byte) (out [32]byte) {
 
 func RimpHash(in []byte, out []byte) {
 	h := sha256.Sum256(in)
-	rim := ripemd160.New()
-	rim.Write(h[:])
-	copy(out, rim.Sum(nil))
+	rim := ripemd160.Sum160(h[:])
+	copy(out, rim[:])
 }
 
 // Rimp160AfterSha256 returns hash: RIMP160( SHA256( data ) ).

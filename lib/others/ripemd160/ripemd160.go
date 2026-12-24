@@ -53,6 +53,15 @@ func New() hash.Hash {
 	return result
 }
 
+// Sum160 returns the checksum of the data, without allocating memory.
+func Sum160(data []byte) (res [Size]byte) {
+	var d digest
+	d.Reset()
+	d.Write(data)
+	d.Sum(res[:0])
+	return
+}
+
 func (d *digest) Size() int { return Size }
 
 func (d *digest) BlockSize() int { return BlockSize }

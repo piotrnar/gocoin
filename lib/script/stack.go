@@ -12,11 +12,19 @@ type scrStack struct {
 	data [][]byte
 }
 
-func (s *scrStack) copy_from(x *scrStack) {
-	s.data = make([][]byte, len(x.data))
-	for i := range x.data {
-		s.data[i] = x.data[i]
+// smallInts are the numbers from 0 to 16, the way they are kept on the stack.
+// It is safe to share them, as the content of the elements is never modified.
+var smallInts [17][]byte
+
+func init() {
+	for i := 1; i < len(smallInts); i++ {
+		smallInts[i] = []byte{byte(i)}
 	}
+}
+
+func (s *scrStack) copy_from(x *scrStack) {
+	// leave some space for the elements that the script is going to push
+	s.data = append(make([][]byte, 0, len(x.data)+4), x.data...)
 }
 
 func (s *scrStack) push(d []byte) {
@@ -24,14 +32,15 @@ func (s *scrStack) push(d []byte) {
 }
 
 func (s *scrStack) pushBool(v bool) {
-	if v {
-		s.data = append(s.data, []byte{1})
-	} else {
-		s.data = append(s.data, []byte{})
-	}
+	s.pushInt(b2i(v))
 }
 
 func (s *scrStack) pushInt(val int64) {
+	if val >= 0 && val < int64(len(smallInts)) {
+		s.data = append(s.data, smallInts[val])
+		return
+	}
+
 	var negative bool
 
 	if val < 0 {
@@ -40,21 +49,19 @@ func (s *scrStack) pushInt(val int64) {
 	}
 	var d []byte
 
-	if val != 0 {
-		for val != 0 {
-			d = append(d, byte(val))
-			val >>= 8
-		}
+	for val != 0 {
+		d = append(d, byte(val))
+		val >>= 8
+	}
 
-		if negative {
-			if (d[len(d)-1] & 0x80) != 0 {
-				d = append(d, 0x80)
-			} else {
-				d[len(d)-1] |= 0x80
-			}
-		} else if (d[len(d)-1] & 0x80) != 0 {
-			d = append(d, 0x00)
+	if negative {
+		if (d[len(d)-1] & 0x80) != 0 {
+			d = append(d, 0x80)
+		} else {
+			d[len(d)-1] |= 0x80
 		}
+	} else if (d[len(d)-1] & 0x80) != 0 {
+		d = append(d, 0x00)
 	}
 
 	s.data = append(s.data, d)

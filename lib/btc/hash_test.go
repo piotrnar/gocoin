@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"math/rand"
 	"testing"
+
+	"github.com/piotrnar/gocoin/lib/others/ripemd160"
 )
 
 func TestHMAC_SHA256(t *testing.T) {
@@ -90,4 +92,27 @@ func TestRFC6979_HMAC(t *testing.T) {
 		}
 	}
 	rng.Finalize()
+}
+
+// TestHashShortcuts makes sure that the functions made for speed return the same as the generic ones
+func TestHashShortcuts(t *testing.T) {
+	data := make([]byte, 1000)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	for le := 0; le <= len(data); le++ {
+		d := data[:le]
+		for idx := range hash_tags {
+			sha := Hasher(idx)
+			sha.Write(d)
+			if h := TaggedHash(idx, d[:le/3], d[le/3:]); !bytes.Equal(h[:], sha.Sum(nil)) {
+				t.Fatal("TaggedHash mismatch", idx, le)
+			}
+		}
+		rim := ripemd160.New()
+		rim.Write(d)
+		if h := ripemd160.Sum160(d); !bytes.Equal(h[:], rim.Sum(nil)) {
+			t.Fatal("Sum160 mismatch", le)
+		}
+	}
 }
