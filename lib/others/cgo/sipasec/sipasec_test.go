@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -124,6 +125,54 @@ func TestSchnorrVerify(t *testing.T) {
 		res = Schnorr_Verify(pkey, sign, hasz)
 		if res != 0 {
 			t.Error("SchnorrVerify not failed while it should")
+		}
+	}
+}
+
+// TestKeysCache makes sure that keys with the same X do not get mixed up in the cache of decoded keys.
+func TestKeysCache(t *testing.T) {
+	runtime.LockOSThread() // each thread has its own cache
+	defer runtime.UnlockOSThread()
+
+	key, _ := hex.DecodeString(ta[1][0])
+	sig, _ := hex.DecodeString(ta[1][1])
+	msg, _ := hex.DecodeString(ta[1][2])
+	odd := append([]byte{3}, key[1:]...)
+
+	// a valid schnorr signature, to use an X in all the three forms
+	xkey, _ := hex.DecodeString("DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659")
+	xsig, _ := hex.DecodeString("6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE33418906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A")
+	xmsg, _ := hex.DecodeString("243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89")
+
+	// these are not on the curve
+	badx, _ := hex.DecodeString("EEFDEA4CDB677750A420FEE807EACF21EB9898AE79B9768766E4FAA04A2D4A34")
+	zero := make([]byte, 32)
+
+	for i := 0; i < 3; i++ {
+		if EC_Verify(key, sig, msg) != 1 {
+			t.Error(i, "valid key failed")
+		}
+		if EC_Verify(odd, sig, msg) != 0 {
+			t.Error(i, "key with the opposite Y did not fail")
+		}
+		if Schnorr_Verify(key[1:], sig[:64], msg) != 0 {
+			t.Error(i, "wrong schnorr signature did not fail")
+		}
+		for _, typ := range []byte{2, 3} {
+			if EC_Verify(append([]byte{typ}, xkey...), sig, msg) != 0 {
+				t.Error(i, "wrong key did not fail")
+			}
+			for _, x := range [][]byte{badx, zero} {
+				if EC_Verify(append([]byte{typ}, x...), sig, msg) != -1 {
+					t.Error(i, "invalid key was accepted")
+				}
+			}
+		}
+		if Schnorr_Verify(xkey, xsig, xmsg) != 1 {
+			t.Error(i, "valid x-only key failed")
+		}
+		if Schnorr_Verify(badx, xsig, xmsg) != 0 || Schnorr_Verify(zero, xsig, xmsg) != 0 {
+			t.Error(i, "invalid x-only key was accepted")
 		}
 	}
 }

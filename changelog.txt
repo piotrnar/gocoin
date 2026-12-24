@@ -17,6 +17,7 @@
 * Lib/Script: verifying scripts has about half of the previous overhead on top of the signature checks - much less memory is allocated, old type transactions with many inputs are hashed without re-allocating them for each signature, and OP_CHECKMULTISIG calculates the hash once per signature (not for each public key it tries)
 * Lib/chain: scripts of a block are handed out to the CPU cores in packs, which keeps them busier when verifying untrusted blocks
 * Client/PeersDB: updated DNS seeds to match the latest from Bitcoin Core
+* Lib/others/cgo/sipasec: slightly faster (by 1.5-3%) processing of untrusted blocks when using libsecp256k1 (client/speedups/sipasec.go) - the recently used public keys are remembered in their decoded form
 
 1.12.0 - 2026-12-04:
 * License: changed to MIT - the software can now be used, modified and distributed also commercially (before it was free for non-commercial use only); the third-party packages (lib/others, lib/secp256k1) keep their own licenses

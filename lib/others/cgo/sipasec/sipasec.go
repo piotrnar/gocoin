@@ -141,12 +141,46 @@ static int ecdsa_signature_parse_der_lax(const secp256k1_context* ctx, secp256k1
 }
 
 
+// Decoding a compressed (or x-only) public key takes about 10% of the time needed to verify a signature.
+// As the same keys tend to be used many times, each thread remembers the ones that it has decoded recently.
+typedef struct {
+	unsigned char key[33]; // the first byte is: 2 or 3 for a compressed key, 1 for x-only, 0 if not used
+	union {
+		secp256k1_pubkey pubkey;
+		secp256k1_xonly_pubkey xonly;
+	} parsed;
+} cached_key;
+
+static cached_key *find_key(unsigned char type, const unsigned char *x) {
+	static __thread cached_key cache[1024];
+	cached_key *rec = &cache[(x[30] << 8 | x[31]) % 1024];
+	if (rec->key[0] != type || memcmp(rec->key + 1, x, 32)) {
+		if (type == 1) {
+			if (!secp256k1_xonly_pubkey_parse(ctx, &rec->parsed.xonly, x)) type = 0;
+		} else {
+			unsigned char pk[33];
+			pk[0] = type;
+			memcpy(pk + 1, x, 32);
+			if (!secp256k1_ec_pubkey_parse(ctx, &rec->parsed.pubkey, pk, 33)) type = 0;
+		}
+		rec->key[0] = type;
+		memcpy(rec->key + 1, x, 32);
+	}
+	return type ? rec : NULL;
+}
+
 static int secp256k1_verify(unsigned char *msg, unsigned char *sig, int siglen, unsigned char *pk, int pklen) {
 	int result;
     secp256k1_pubkey pubkey;
 	secp256k1_ecdsa_signature _sig;
 
-	if (!secp256k1_ec_pubkey_parse(ctx, &pubkey, pk, pklen)) {
+	if (pklen == 33 && (pk[0] == 2 || pk[0] == 3)) {
+		cached_key *rec = find_key(pk[0], pk + 1);
+		if (!rec) {
+			return -1;
+		}
+		pubkey = rec->parsed.pubkey;
+	} else if (!secp256k1_ec_pubkey_parse(ctx, &pubkey, pk, pklen)) {
 		return -1;
 	}
 	if (!ecdsa_signature_parse_der_lax(ctx, &_sig, sig, siglen)) {
@@ -160,10 +194,9 @@ static int secp256k1_verify(unsigned char *msg, unsigned char *sig, int siglen, 
 }
 
 static int gocoin_schnorr_verify(unsigned char *msg, unsigned char *sig, unsigned char *pk) {
-	secp256k1_xonly_pubkey pubkey;
-	if (!secp256k1_xonly_pubkey_parse(ctx, &pubkey, pk)) return 0;
-	//printf("pubkey: %02x%02x.. ==> %02x%02x... %02x%02x...\n", pk[0], pk[1], pubkey.data[0], pubkey.data[1], pubkey.data[32], pubkey.data[33]);
-	return secp256k1_schnorrsig_verify(ctx, sig, msg, 32, &pubkey);
+	cached_key *rec = find_key(1, pk);
+	if (!rec) return 0;
+	return secp256k1_schnorrsig_verify(ctx, sig, msg, 32, &rec->parsed.xonly);
 }
 
 static int check_pay_to_contract(unsigned char *m_keydata, unsigned char *base, unsigned char *hash, int parity) {
