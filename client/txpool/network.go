@@ -27,6 +27,7 @@ type TxRcvd struct {
 	Local      bool
 	Unmined    bool
 	Result     byte // this is an output value (sent to callback from HandleNetTx)
+	BadWitness bool // output value: rejected, but it could be just because someone has altered the witness data
 }
 
 // NeedThisTx returns 0 if mempool wants this tx.
@@ -96,6 +97,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 				rejectTx(tx, TX_REJECTED_TOO_BIG, nil)
 			} else {
 				common.CountSafe("TxRejected-TooBigWit")
+				ntx.BadWitness = true
 			}
 			return TX_REJECTED_TOO_BIG, nil
 		}
@@ -295,6 +297,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 		if !ntx.Local && 4000*chk.fee < uint64(tx.Weight())*common.MinFeePerKB() { // do not check minimum fee for locally loaded txs
 			//rejectTx(ntx.Tx, TX_REJECTED_LOW_FEE, nil) - we do not store low fee txs in TransactionsRejected anymore
 			common.CountSafe("TxRejected-LowFee") // we count it here
+			ntx.BadWitness = 4000*chk.fee >= 4*uint64(tx.NoWitSize)*common.MinFeePerKB()
 			return TX_REJECTED_LOW_FEE, nil
 		}
 
@@ -306,6 +309,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 					rejectTx(ntx.Tx, TX_REJECTED_RBF_LOWFEE, nil)
 				} else {
 					common.CountSafe("TxRejected-RbfLowWit")
+					ntx.BadWitness = true
 				}
 				return TX_REJECTED_RBF_LOWFEE, nil
 			}
@@ -475,6 +479,7 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 				fmt.Println("RBF try - script(s) failed!")
 				fmt.Print("> ")
 			}
+			ntx.BadWitness = true
 			return TX_REJECTED_SCRIPT_FAIL, nil
 		}
 
@@ -543,26 +548,43 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 // It is called with TxMutex unlocked.
 var OrphanAcceptedCB func(*OneTxToSend)
 
-// the txs to call OrphanAcceptedCB for, added by txAccepted()
-var orphansAccepted []*OneTxToSend
+// OrphanBadWitnessCB, if set, is called for each tx that had been waiting for its inputs, but turned out to be bad
+// when they came, possibly only because of altered witness data - see TxRcvd.BadWitness.
+// We do not have this tx anymore, so the original one can be fetched from another peer.
+// It is called with TxMutex unlocked.
+var OrphanBadWitnessCB func(*TxRcvd)
 
-// takeOrphansAccepted returns (and forgets) the txs to pass to notifyOrphansAccepted(), after unlocking TxMutex.
+type orphansDone struct {
+	accepted   []*OneTxToSend // the txs to call OrphanAcceptedCB for
+	badWitness []*TxRcvd      // the txs to call OrphanBadWitnessCB for
+}
+
+// added by txAccepted()
+var orphans2notify orphansDone
+
+// takeOrphansDone returns (and forgets) the txs to pass to notifyOrphansDone(), after unlocking TxMutex.
 // Make sure to call it with locked TxMutex.
-func takeOrphansAccepted() (res []*OneTxToSend) {
-	for _, t2s := range orphansAccepted {
+func takeOrphansDone() (res orphansDone) {
+	for _, t2s := range orphans2notify.accepted {
 		if t2s.isInMap() { // it could have been removed already (e.g. by removeExcessiveTxs)
-			res = append(res, t2s)
+			res.accepted = append(res.accepted, t2s)
 		}
 	}
-	orphansAccepted = nil
+	res.badWitness = orphans2notify.badWitness
+	orphans2notify = orphansDone{}
 	return
 }
 
 // Make sure to call it with TxMutex unlocked.
-func notifyOrphansAccepted(txs []*OneTxToSend) {
+func notifyOrphansDone(orphans orphansDone) {
 	if OrphanAcceptedCB != nil {
-		for _, t2s := range txs {
+		for _, t2s := range orphans.accepted {
 			OrphanAcceptedCB(t2s)
+		}
+	}
+	if OrphanBadWitnessCB != nil {
+		for _, ntx := range orphans.badWitness {
+			OrphanBadWitnessCB(ntx)
 		}
 	}
 }
@@ -571,7 +593,7 @@ func notifyOrphansAccepted(txs []*OneTxToSend) {
 func HandleNetTx(ntx *TxRcvd) bool {
 	var result byte
 	var t2s *OneTxToSend
-	var orphans []*OneTxToSend
+	var orphans orphansDone
 	bidx := ntx.Hash.BIdx()
 
 	TxMutex.Lock() // Make sure to Unlock it before each possible return
@@ -588,7 +610,7 @@ func HandleNetTx(ntx *TxRcvd) bool {
 		if t2s != nil {
 			txAccepted(ntx.Tx)
 			removeExcessiveTxs()
-			orphans = takeOrphansAccepted()
+			orphans = takeOrphansDone()
 		}
 	}
 	TxMutex.Unlock()
@@ -597,13 +619,13 @@ func HandleNetTx(ntx *TxRcvd) bool {
 		ntx.Result = result
 		ntx.FeedbackCB(ntx, t2s)
 	}
-	notifyOrphansAccepted(orphans)
+	notifyOrphansDone(orphans)
 
 	return result == 0
 }
 
 func SubmitLocalTx(tx *btc.Tx, rawtx []byte) bool {
-	var orphans []*OneTxToSend
+	var orphans orphansDone
 	TxMutex.Lock()
 	bidx := tx.Hash.BIdx()
 	// It may be on the rejected list, so remove it first
@@ -612,12 +634,12 @@ func SubmitLocalTx(tx *btc.Tx, rawtx []byte) bool {
 	if t2s != nil {
 		txAccepted(tx)
 		removeExcessiveTxs()
-		orphans = takeOrphansAccepted()
+		orphans = takeOrphansDone()
 	} else {
 		markRejectedLocal(bidx) // so it stays local, if it gets accepted later
 	}
 	TxMutex.Unlock()
-	notifyOrphansAccepted(orphans)
+	notifyOrphansDone(orphans)
 	return res == 0
 }
 

@@ -55,7 +55,13 @@ func (c *OneConnection) SendGetMP() error {
 // TxInvNotify handles tx-inv notifications.
 // It returns true if we want the peer to send us this tx (see sendGetTxs).
 func (c *OneConnection) TxInvNotify(hash []byte) bool {
-	return txpool.NeedThisTxExt(btc.NewUint256(hash), nil) == 0 && c.txRequestWanted(hash)
+	switch txpool.NeedThisTxExt(btc.NewUint256(hash), nil) {
+	case 0:
+		return c.txRequestWanted(hash)
+	case 2, 3: // rejected or pending
+		c.txRequestAnnounced(hash)
+	}
+	return false
 }
 
 func isRoutable(rec *txpool.OneTxToSend) (yes bool, spkb uint64) {
@@ -93,6 +99,7 @@ func isRoutable(rec *txpool.OneTxToSend) (yes bool, spkb uint64) {
 }
 
 func txPoolCB(ntx *txpool.TxRcvd, t2s *txpool.OneTxToSend) {
+	txRequestResult(ntx)
 	c := GetConnFromID(ntx.FromCID)
 	if c == nil {
 		// the connection has been closed since
@@ -161,6 +168,7 @@ func routeAcceptedOrphan(t2s *txpool.OneTxToSend) {
 
 func init() {
 	txpool.OrphanAcceptedCB = routeAcceptedOrphan
+	txpool.OrphanBadWitnessCB = txRequestResult
 }
 
 // ParseTxNet handles incoming "tx" messages.
@@ -180,13 +188,15 @@ func (c *OneConnection) ParseTxNet(cmd *BCmsg) {
 	}
 
 	tx.SetHash(cmd.pl)
-	txRequestDone(tx.Hash.BIdx())
+	is_new := c.txRequestReceived(&tx.Hash) // do it before the tx may get processed by the other thread
 
-	txpool.NeedThisTxExt(&tx.Hash, func() {
+	var queued bool
+	why_not := txpool.NeedThisTxExt(&tx.Hash, func() {
 		// This body is called with a locked TxMutex
 		select {
 		case NetTxs <- &txpool.TxRcvd{FeedbackCB: txPoolCB, FromCID: c.ConnID, Tx: tx, Trusted: cmd.trusted}:
 			txpool.TransactionsPending[tx.Hash.BIdx()] = true
+			queued = true
 			if cmd.trusted {
 				common.CountSafe("TrustedMsg-Tx")
 			}
@@ -195,6 +205,9 @@ func (c *OneConnection) ParseTxNet(cmd *BCmsg) {
 			//fmt.Println("NetTxsFULL")
 		}
 	})
+	if !queued && (is_new || why_not != 2 && why_not != 3) {
+		txRequestDone(tx.Hash.BIdx())
+	}
 }
 
 func (c *OneConnection) ProcessGetMP(pl []byte) {

@@ -290,7 +290,7 @@ func rejectTx(tx *btc.Tx, why byte, missingid *btc.Uint256) {
 
 // call this function after the tx has been accepted (or mined),
 // to re-submit all txs that had been waiting for it, or were rejected because of it
-// The ones that get accepted are added to orphansAccepted - see takeOrphansAccepted()
+// The outcome is added to orphans2notify - see takeOrphansDone()
 func txAccepted(accepted *btc.Tx) {
 	recs2do := []*btc.Tx{accepted}
 	for delidx := 0; delidx < len(recs2do); delidx++ {
@@ -323,11 +323,12 @@ func txAccepted(accepted *btc.Tx) {
 			tx := txr.Tx
 			local := txr.Local
 			txr.Delete()
-			res, t2s := processTx(&TxRcvd{Tx: tx, Trusted: local, Local: local}) // same as in SubmitLocalTx()
+			ntx := &TxRcvd{Tx: tx, Trusted: local, Local: local} // same as in SubmitLocalTx()
+			res, t2s := processTx(ntx)
 			if res == 0 {
 				// if res was 0, t2s is not nil
 				recs2do = append(recs2do, t2s.Tx)
-				orphansAccepted = append(orphansAccepted, t2s)
+				orphans2notify.accepted = append(orphans2notify.accepted, t2s)
 				common.CountSafe("TxRetryAccepted")
 				continue
 			}
@@ -344,6 +345,11 @@ func txAccepted(accepted *btc.Tx) {
 			}
 			if local {
 				markRejectedLocal(id)
+			}
+			if ntx.BadWitness {
+				ntx.Result = res
+				orphans2notify.badWitness = append(orphans2notify.badWitness, ntx)
+				common.CountSafe("TxRetryBadWitness")
 			}
 			common.CountSafePar("TxRetryRjctd-", res)
 		}

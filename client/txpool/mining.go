@@ -168,9 +168,9 @@ func BlockMined(bl *btc.Block) {
 	for _, tx := range bl.Txs[1:] {
 		txAccepted(tx)
 	}
-	orphans := takeOrphansAccepted()
+	orphans := takeOrphansDone()
 	TxMutex.Unlock()
-	notifyOrphansAccepted(orphans)
+	notifyOrphansDone(orphans)
 }
 
 func BlockUndone(bl *btc.Block) {

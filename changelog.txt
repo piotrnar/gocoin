@@ -1,7 +1,7 @@
 1.12.2:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now
 * Client/TXPool: invalid transactions with no outputs (or coinbase ones) are no longer accepted to the mempool, from where they could get into a mined block
-* Client/TXPool: a transaction can no longer be blocked by a peer sending us its copy with garbage added to the witness data, which made it too big or its fee rate too low
+* Client/TXPool: a transaction can no longer be blocked by a peer sending us its copy with garbage added to the witness data, which made it too big or its fee rate too low; if the altered copy gets discovered only later (e.g. when the missing parent arrives), the original is fetched from another peer that has announced it, instead of being lost
 * Client/TXPool: transactions rejected because of the state of the mempool (e.g. too big cluster, bad parent, too low fee to replace another one) get another chance after a new block, instead of being refused until they drop out from the list of rejected ones; those that were waiting for a parent to be mined are retried automatically
 * Client/TXPool: a transaction loaded locally before its parent stays local when it gets accepted later (also after a restart) - it used to be announced to the peers without asking
 * Client/TXPool: replacing transactions (RBF) now requires a higher fee rate than the best part of what is being replaced (not the average), also counting in the new unconfirmed parents - a transaction from the top of the mempool could be replaced with one that would not get mined any soon
