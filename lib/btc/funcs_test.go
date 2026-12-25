@@ -3,6 +3,8 @@ package btc
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
+	"math"
 	"testing"
 )
 
@@ -89,6 +91,28 @@ func TestVarInt(t *testing.T) {
 		}
 	}
 }
+
+func TestVarIntEncoding(t *testing.T) {
+	// the hex values are from Bitcoin Core's serialize.h and serialize_tests.cpp
+	for _, v := range []struct {
+		n uint64
+		s string
+	}{{0, "00"}, {1, "01"}, {127, "7f"}, {128, "8000"}, {255, "807f"}, {256, "8100"}, {16383, "fe7f"},
+		{16384, "ff00"}, {16511, "ff7f"}, {65535, "82fe7f"}, {1 << 32, "8efefeff00"},
+		{math.MaxUint64, "80fefefefefefefefe7f"}} {
+		var buf bytes.Buffer
+		wr := bufio.NewWriter(&buf)
+		WriteVarInt(wr, v.n)
+		wr.Flush()
+		if s := hex.EncodeToString(buf.Bytes()); s != v.s {
+			t.Error(v.n, "encoded as", s, "expected", v.s)
+		}
+		if n, er := ReadVarInt(bufio.NewReader(&buf)); er != nil || n != v.n {
+			t.Error(v.n, "decoded as", n, er)
+		}
+	}
+}
+
 func BenchmarkVarIntRead(b *testing.B) {
 	recs := make([][]byte, len(var_int_tvs))
 	for i, v := range var_int_tvs {

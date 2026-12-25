@@ -191,27 +191,20 @@ func ReadVarInt(rd *bufio.Reader) (n uint64, er error) {
 
 // As used by core's script compress/decompress and in LevelDB chainstate Database
 func WriteVarInt(wr *bufio.Writer, n uint64) {
+	wr.Write(AppendVarInt(wr.AvailableBuffer(), n))
+}
+
+// AppendVarInt appends n to the given buffer, in the same format as WriteVarInt.
+func AppendVarInt(b []byte, n uint64) []byte {
 	var tmp [10]byte
-	var le int
-	for {
-		if le > 0 {
-			tmp[le] = byte(n&0x7F) | 0x80
-		} else {
-			tmp[le] = byte(n & 0x7F)
-		}
-		if n <= 0x7F {
-			break
-		}
+	i := len(tmp) - 1
+	tmp[i] = byte(n & 0x7F)
+	for n > 0x7F {
 		n = (n >> 7) - 1
-		le++
+		i--
+		tmp[i] = byte(n&0x7F) | 0x80
 	}
-	for {
-		wr.WriteByte(tmp[le])
-		if le == 0 {
-			break
-		}
-		le--
-	}
+	return append(b, tmp[i:]...)
 }
 
 // ReadVLen reads var_len from the given reader.
