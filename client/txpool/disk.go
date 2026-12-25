@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/sys"
 )
 
 var (
@@ -27,6 +29,8 @@ const (
 
 	HAS_WAITING4_FLAG = 1 << 23
 	HAS_TX_FLAG       = 1 << 22
+
+	fileBufferSize = 1 << 20
 )
 
 func bool2byte(v bool) byte {
@@ -103,7 +107,7 @@ func MempoolSave(force bool) {
 	}
 
 	fmt.Println("Saving", MEMPOOL_FILE_NAME, "version", FILE_VERSION_MAX-FILE_VERSION_CUR+3)
-	wr := bufio.NewWriter(f)
+	wr := bufio.NewWriterSize(f, fileBufferSize)
 
 	wr.Write(common.Last.Block.BlockHash.Hash[:])
 
@@ -137,13 +141,19 @@ func MempoolSave(force bool) {
 	for _, txr := range local {
 		wr.Write(txr.Id.Hash[:])
 	}
-	wr.Flush()
-	f.Close()
+	er = wr.Flush() // this returns the first error from any of the writes
+	if e := f.Close(); er == nil {
+		er = e
+	}
+	if er != nil {
+		fmt.Println("Error saving", MEMPOOL_FILE_NAME, ":", er.Error())
+		os.Remove(f.Name())
+	}
 }
 
+// newOneTxToSendFromFile only reads the data. Call parseFromFile() to have the record completed.
 func newOneTxToSendFromFile(rd io.Reader) (t2s *OneTxToSend, er error) {
 	var tina uint32
-	var i int
 	var le uint64
 	var tmp [4]byte
 
@@ -158,12 +168,7 @@ func newOneTxToSendFromFile(rd io.Reader) (t2s *OneTxToSend, er error) {
 		return
 	}
 
-	t2s.Tx, i = btc.NewTx(raw)
-	if t2s.Tx == nil || i != len(raw) {
-		er = errors.New(fmt.Sprint("Error parsing tx from ", MEMPOOL_FILE_NAME, " at idx ", len(TransactionsToSend)))
-		return
-	}
-	t2s.Tx.SetHash(raw)
+	t2s.Tx = &btc.Tx{Raw: raw}
 
 	if er = binary.Read(rd, binary.LittleEndian, &t2s.Invsentcnt); er != nil {
 		return
@@ -212,10 +217,26 @@ func newOneTxToSendFromFile(rd io.Reader) (t2s *OneTxToSend, er error) {
 	t2s.Local = tmp[0] != 0
 	t2s.Blocked = tmp[1]
 	if tmp[2] != 0 {
-		t2s.MemInputs = make([]bool, len(t2s.TxIn)) // do not use memInputsSet() here as we calc footprint later
+		t2s.MemInputs = []bool{} // parseFromFile() will set the proper size
 	}
 	t2s.Final = tmp[3] != 0
 	return
+}
+
+// parseFromFile decodes the raw tx and calculates its hashes, which can be done for many txs in parallel.
+func (t2s *OneTxToSend) parseFromFile() bool {
+	raw := t2s.Raw
+	tx, i := btc.NewTx(raw)
+	if tx == nil || i != len(raw) {
+		return false
+	}
+	tx.SetHash(raw)
+	t2s.Tx = tx
+	if t2s.MemInputs != nil {
+		t2s.MemInputs = make([]bool, len(tx.TxIn)) // do not use memInputsSet() here as we calc footprint below
+	}
+	t2s.Footprint = uint32(t2s.SysSize())
+	return true
 }
 
 func newOneTxRejectedFromFile(rd io.Reader) (txr *OneTxRejected, er error) {
@@ -269,6 +290,8 @@ func MempoolLoad() bool {
 	var totcnt uint64
 	var tmp [32]byte
 	var cnt1, cnt2 uint
+	var list []*OneTxToSend
+	var parse_failed atomic.Bool
 
 	var file_version int
 
@@ -281,7 +304,7 @@ func MempoolLoad() bool {
 	}
 	defer f.Close()
 
-	rd := bufio.NewReader(f)
+	rd := bufio.NewReaderSize(f, fileBufferSize)
 	if _, er = io.ReadFull(rd, tmp[:32]); er != nil {
 		goto fatal_error
 	}
@@ -311,12 +334,26 @@ func MempoolLoad() bool {
 
 	//fmt.Println("TransactionsToSend cnt:", totcnt)
 
-	TransactionsToSend = make(map[btc.BIDX]*OneTxToSend, int(totcnt))
 	for ; totcnt > 0; totcnt-- {
 		if t2s, er = newOneTxToSendFromFile(rd); er != nil {
 			goto fatal_error
 		}
-		t2s.Footprint = uint32(t2s.SysSize())
+		list = append(list, t2s)
+	}
+	sys.Parallel(len(list), 64, 64, func(from, to int) {
+		for _, t2s := range list[from:to] {
+			if !t2s.parseFromFile() {
+				parse_failed.Store(true)
+			}
+		}
+	})
+	if parse_failed.Load() {
+		er = errors.New("cannot parse a tx")
+		goto fatal_error
+	}
+
+	TransactionsToSend = make(map[btc.BIDX]*OneTxToSend, len(list))
+	for _, t2s = range list {
 		TransactionsToSend[t2s.Hash.BIdx()] = t2s
 		wtxRemember(t2s.Tx)
 		TransactionsToSendSize += uint64(t2s.Footprint)
