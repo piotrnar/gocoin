@@ -17,7 +17,7 @@ and - in consequece - an extraordinary blochchain processing performance.
 System memory and time Gocoin node needs to sync the blockchain up to
 the given block number, with comparision to Bitcoin Core 32.1:
 
-![SyncChart](https://raw.githubusercontent.com/piotrnar/gocoin_website/refs/heads/main/ibd-comparison-261226.png)
+![SyncChart](http://gocoin.pl/ibd-comparison-261226.png)
 *The above data was collected using [Scaleway](https://scaleway.com)
 Apple silicon (Mac Mini) Type M4-M with 10 CPU cores and 32 GB of LPDDR5X memory.
 Note that results may vary (even by 10-20%), depending on the luck of connecting to 'good' peers.*
