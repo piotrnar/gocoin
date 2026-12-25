@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version = uint32(70015)
+	Version = uint32(70016)
 )
 
 var (

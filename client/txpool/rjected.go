@@ -163,6 +163,7 @@ func (txr *OneTxRejected) Add() {
 		}
 	}
 	if txr.Tx != nil {
+		wtxRemember(txr.Tx)
 		for _, inp := range txr.TxIn {
 			uidx := inp.Input.UIdx()
 			RejectedSpentOutputs[uidx] = append(RejectedSpentOutputs[uidx], bidx)
@@ -200,6 +201,9 @@ func (txr *OneTxRejected) Delete() {
 
 	}
 	delete(TransactionsRejected, txr.Id.BIdx())
+	if txr.Tx != nil {
+		wtxForget(txr.Tx)
+	}
 }
 
 // Make sure to call it with locked TxMutex
@@ -345,6 +349,9 @@ func txAccepted(accepted *btc.Tx) {
 			}
 			if local {
 				markRejectedLocal(id)
+			}
+			if res != TX_REJECTED_NO_TXOU {
+				wtxReject(tx)
 			}
 			if ntx.BadWitness {
 				ntx.Result = res
@@ -502,6 +509,9 @@ func resizeTransactionsRejectedCount(newcnt int) {
 				txr.cleanup()
 			}
 			delete(TransactionsRejected, bidx)
+			if txr.Tx != nil {
+				wtxForget(txr.Tx)
+			}
 		} else {
 			txr.ArrIndex = uint16(TRIdxHead)
 			TRIdxArray[TRIdxHead] = bidx

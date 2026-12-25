@@ -143,6 +143,7 @@ func txMined(tx *btc.Tx) {
 	if TransactionsPending[bidx] {
 		common.CountSafe("TxMinedPending")
 		delete(TransactionsPending, bidx)
+		wtxForget(tx)
 	}
 }
 
@@ -150,6 +151,7 @@ func txMined(tx *btc.Tx) {
 func BlockMined(bl *btc.Block) {
 	TxMutex.Lock()
 	lastBlockMined = time.Now() // see OneTxRejected.outdated()
+	wtxRejected.clear()
 	if len(bl.Txs) < 2 {
 		TxMutex.Unlock()
 		return
@@ -163,6 +165,9 @@ func BlockMined(bl *btc.Block) {
 	for i := len(bl.Txs) - 1; i > 0; i-- { // we go in reversed order to remove children before parents
 		tx := bl.Txs[i]
 		txMined(tx)
+		if tx.SegWit != nil {
+			wtxMined.add(tx.WTxID())
+		}
 	}
 	// now check if any mempool txs are waiting for inputs which were just mined
 	for _, tx := range bl.Txs[1:] {
@@ -183,6 +188,7 @@ func BlockUndone(bl *btc.Block) {
 	// this will spare us all the struggle with trying to re-package each tx
 	// .. plus repackaging and resorting of unmined txs is not implemented :)
 	FeePackagesDirty = true
+	wtxMined.clear()
 	for _, tx := range bl.Txs[1:] {
 		if tr, ok := TransactionsRejected[tx.Hash.BIdx()]; ok {
 			tr.Delete()

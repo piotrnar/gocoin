@@ -318,6 +318,7 @@ func MempoolLoad() bool {
 		}
 		t2s.Footprint = uint32(t2s.SysSize())
 		TransactionsToSend[t2s.Hash.BIdx()] = t2s
+		wtxRemember(t2s.Tx)
 		TransactionsToSendSize += uint64(t2s.Footprint)
 		TransactionsToSendWeight += uint64(t2s.Weight())
 	}

@@ -504,7 +504,7 @@ func push_old_txs(par string) {
 	if push || purge {
 		for _, tx := range txs_found {
 			if push {
-				invs += network.NetRouteInvExt(network.MSG_TX, &tx.Hash, nil, uint64(1000.0*tx.SPB()))
+				invs += network.NetRouteInvExt(network.MSG_TX, &tx.Hash, tx.WTxID(), nil, uint64(1000.0*tx.SPB()))
 			} else if purge {
 				tx.Delete(true, 0)
 			}
@@ -663,7 +663,7 @@ func fetch_mempool(par string) {
 							tx.Raw = rawtx
 							select {
 							case network.NetTxs <- &txpool.TxRcvd{Tx: tx}:
-								txpool.TransactionsPending[tx.Hash.BIdx()] = true
+								txpool.AddPending(tx)
 							default:
 								common.CountSafe("TxChannelFULL")
 							}

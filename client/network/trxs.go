@@ -59,7 +59,19 @@ func (c *OneConnection) TxInvNotify(hash []byte) bool {
 	case 0:
 		return c.txRequestWanted(hash)
 	case 2, 3: // rejected or pending
-		c.txRequestAnnounced(hash)
+		c.txRequestAnnounced(btc.BIdx(hash), nil)
+	}
+	return false
+}
+
+// WTxInvNotify is like TxInvNotify, but for the peers that announce txs by wtxid.
+func (c *OneConnection) WTxInvNotify(hash []byte) bool {
+	wtxid := btc.NewUint256(hash)
+	switch why_not, bidx := txpool.NeedThisWTx(wtxid); why_not {
+	case 0:
+		return c.wtxRequestWanted(wtxid)
+	case 2, 3: // rejected or pending
+		c.txRequestAnnounced(bidx, wtxid)
 	}
 	return false
 }
@@ -150,7 +162,7 @@ func txPoolCB(ntx *txpool.TxRcvd, t2s *txpool.OneTxToSend) {
 	c.Mutex.Unlock()
 
 	if yes, spkb := isRoutable(t2s); yes {
-		if cnt := NetRouteInvExt(MSG_TX, &t2s.Hash, c, spkb); cnt > 0 {
+		if cnt := NetRouteInvExt(MSG_TX, &t2s.Hash, t2s.WTxID(), c, spkb); cnt > 0 {
 			atomic.AddUint32(&t2s.Invsentcnt, 1)
 		}
 	}
@@ -160,7 +172,7 @@ func txPoolCB(ntx *txpool.TxRcvd, t2s *txpool.OneTxToSend) {
 // We do not know which peer it came from anymore.
 func routeAcceptedOrphan(t2s *txpool.OneTxToSend) {
 	if yes, spkb := isRoutable(t2s); yes {
-		if cnt := NetRouteInvExt(MSG_TX, &t2s.Hash, nil, spkb); cnt > 0 {
+		if cnt := NetRouteInvExt(MSG_TX, &t2s.Hash, t2s.WTxID(), nil, spkb); cnt > 0 {
 			atomic.AddUint32(&t2s.Invsentcnt, 1)
 		}
 	}
@@ -188,14 +200,14 @@ func (c *OneConnection) ParseTxNet(cmd *BCmsg) {
 	}
 
 	tx.SetHash(cmd.pl)
-	is_new := c.txRequestReceived(&tx.Hash) // do it before the tx may get processed by the other thread
+	c.txRequestReceived(tx) // do it before the tx may get processed by the other thread
 
 	var queued bool
 	why_not := txpool.NeedThisTxExt(&tx.Hash, func() {
 		// This body is called with a locked TxMutex
 		select {
 		case NetTxs <- &txpool.TxRcvd{FeedbackCB: txPoolCB, FromCID: c.ConnID, Tx: tx, Trusted: cmd.trusted}:
-			txpool.TransactionsPending[tx.Hash.BIdx()] = true
+			txpool.AddPending(tx)
 			queued = true
 			if cmd.trusted {
 				common.CountSafe("TrustedMsg-Tx")
@@ -205,8 +217,12 @@ func (c *OneConnection) ParseTxNet(cmd *BCmsg) {
 			//fmt.Println("NetTxsFULL")
 		}
 	})
-	if !queued && (is_new || why_not != 2 && why_not != 3) {
+	if !queued && !txpool.WillRetryTx(&tx.Hash) {
 		txRequestDone(tx.Hash.BIdx())
+		if why_not != 0 {
+			// do not let the peers that announce by wtxid send it to us over and over again
+			txpool.RejectWTx(tx)
+		}
 	}
 }
 

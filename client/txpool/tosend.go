@@ -61,6 +61,7 @@ func (t2s *OneTxToSend) Add(bidx btc.BIDX) {
 	}
 	t2s.Footprint = uint32(t2s.SysSize())
 	TransactionsToSend[bidx] = t2s
+	wtxRemember(t2s.Tx)
 	TransactionsToSendWeight += uint64(t2s.Weight())
 	TransactionsToSendSize += uint64(t2s.Footprint)
 	t2s.AddToSort()
@@ -153,6 +154,7 @@ func (tx *OneTxToSend) Delete(with_children bool, reason byte) {
 	}
 
 	delete(TransactionsToSend, tx.Hash.BIdx())
+	wtxForget(tx.Tx)
 
 	if !FeePackagesDirty && len(tx.inPackages) != 0 {
 		sta := time.Now()
@@ -439,6 +441,8 @@ func InitTransactionsToSend() {
 	TransactionsToSendSize = 0
 	TransactionsToSendWeight = 0
 	SpentOutputs = make(map[uint64]btc.BIDX, 10e3)
+	wtxIndex = make(map[btc.BIDX]btc.BIDX, 10e3)
+	wtxRejected.clear()
 }
 
 func InitMempool() {

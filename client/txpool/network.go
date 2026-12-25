@@ -611,8 +611,11 @@ func HandleNetTx(ntx *TxRcvd) bool {
 			txAccepted(ntx.Tx)
 			removeExcessiveTxs()
 			orphans = takeOrphansDone()
+		} else if result != TX_REJECTED_NO_TXOU && result != TX_REJECTED_NOT_PENDING {
+			wtxReject(ntx.Tx)
 		}
 	}
+	wtxForget(ntx.Tx) // it is not pending anymore
 	TxMutex.Unlock()
 
 	if ntx.FeedbackCB != nil {

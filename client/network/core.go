@@ -94,6 +94,8 @@ type NetworkNodeStruct struct {
 	DoNotRelayTxs bool
 	SendHeaders   bool
 	HighBandwidth bool
+	WtxidRelay    bool // the peer wants txs to be announced by wtxid, and so does he (BIP339)
+	VerackGot     bool
 }
 
 type ConnectionStatus struct {

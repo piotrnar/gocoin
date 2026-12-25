@@ -3,10 +3,12 @@ package network
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"testing"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
+	"github.com/piotrnar/gocoin/client/peersdb"
 	"github.com/piotrnar/gocoin/client/txpool"
 	"github.com/piotrnar/gocoin/lib/btc"
 	"github.com/piotrnar/gocoin/lib/chain"
@@ -34,6 +36,7 @@ func newTxrqTest(t *testing.T) *txrqTest {
 	txpool.InitMempool()
 	txpool.GetMPInProgressTicket <- true // the mempool's size limit is not configured, so keep it off
 	txRequests = make(map[btc.BIDX]*txRequest)
+	txVariants = make(map[btc.BIDX]btc.BIDX)
 	txRequestsNextCheck = time.Time{}
 	t.Cleanup(func() {
 		<-txpool.GetMPInProgressTicket
@@ -214,5 +217,249 @@ func TestTxRequestSources(t_ *testing.T) {
 	txRequestsTick(now.Add(2 * TxRequestCheckEvery))
 	if len(txRequests) != 0 {
 		t.Fatal("sources of a removed orphan still there")
+	}
+}
+
+// wpeer makes a peer that has negotiated BIP339.
+func (t *txrqTest) wpeer(incoming bool) (c *OneConnection) {
+	c = t.peer(incoming)
+	c.Node.Version = WTXID_RELAY_VERSION
+	c.wtxidRelayRcvd()
+	return
+}
+
+func testInv(typ uint32, h *btc.Uint256) []byte {
+	return append(binary.LittleEndian.AppendUint32(nil, typ), h.Hash[:]...)
+}
+
+// sent returns true if the given data has been sent to the peer since the last call.
+func (t *txrqTest) sent(c *OneConnection, what []byte) bool {
+	data := c.sendBuf[c.SendBufCons:c.SendBufProd]
+	c.SendBufCons = c.SendBufProd
+	return bytes.Contains(data, what)
+}
+
+func (t *txrqTest) noLeaks() {
+	t.Helper()
+	if len(txRequests) != 0 || len(txVariants) != 0 {
+		t.Fatal("records left", len(txRequests), len(txVariants))
+	}
+	if txpool.MempoolCheck() {
+		t.Fatal("mempool check failed")
+	}
+}
+
+func TestWtxidRelayNegotiation(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	c := t.peer(true)
+	c.Node.Version = WTXID_RELAY_VERSION - 1
+	if c.wtxidRelayRcvd(); c.Node.WtxidRelay {
+		t.Fatal("enabled for an old protocol version")
+	}
+	c.Node.Version = WTXID_RELAY_VERSION
+	c.Node.VerackGot = true
+	if c.wtxidRelayRcvd(); c.Node.WtxidRelay {
+		t.Fatal("enabled after verack")
+	}
+	c.Node.VerackGot = false
+	c.PendingInvs = []*[36]byte{{0: byte(MSG_TX)}, {0: byte(MSG_BLOCK)}}
+	if c.wtxidRelayRcvd(); !c.Node.WtxidRelay || len(c.PendingInvs) != 1 {
+		t.Fatal("not enabled", len(c.PendingInvs))
+	}
+
+	for _, ver := range []uint32{WTXID_RELAY_VERSION - 1, WTXID_RELAY_VERSION} {
+		c := t.peer(true)
+		c.PeerAddr = &peersdb.PeerAddr{}
+		c.X.IsSpecial = true // skip checking the services
+		pl := baseVersionPayload()
+		binary.LittleEndian.PutUint32(pl, ver)
+		pl[72] = byte(ver)
+		if er := c.HandleVersion(pl); er != nil {
+			t.Fatal(er)
+		}
+		data := c.sendBuf[c.SendBufCons:c.SendBufProd]
+		w, v := bytes.Index(data, []byte("wtxidrelay")), bytes.Index(data, []byte("verack"))
+		if v < 0 || (w >= 0) != (ver == WTXID_RELAY_VERSION) || w > v {
+			t.Fatal("wrong handshake", ver, w, v)
+		}
+	}
+}
+
+// Announce, request and serve by the proper kind of id.
+func TestWtxidRelay(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	old, src, dst := t.peer(false), t.wpeer(false), t.wpeer(false)
+	OpenCons = map[uint64]*OneConnection{1: old, 2: src, 3: dst}
+	common.CFG.TXRoute.Enabled = true
+	common.CFG.TXRoute.MaxTxWeight = 400e3
+	defer func() {
+		OpenCons = make(map[uint64]*OneConnection)
+		common.CFG.TXRoute.Enabled = false
+	}()
+
+	tx := t.tx(t.utxo(1), 90000, []byte{0x51})
+	if !src.WTxInvNotify(tx.WTxID().Hash[:]) || dst.WTxInvNotify(tx.WTxID().Hash[:]) {
+		t.Fatal("wrong peer asked")
+	}
+	// the first one does not answer
+	txRequestsTick(time.Now().Add(2 * TxRequestTimeout))
+	if !t.sent(dst, testInv(MSG_WTX, tx.WTxID())) {
+		t.Fatal("not requested by wtxid")
+	}
+	t.send(src, tx)
+	if !t.inPool(tx) {
+		t.Fatal("not accepted")
+	}
+	t.noLeaks()
+	if dst.WTxInvNotify(tx.WTxID().Hash[:]) || old.TxInvNotify(tx.Hash.Hash[:]) {
+		t.Fatal("requested again")
+	}
+
+	old.PendingInvs, src.PendingInvs, dst.PendingInvs = nil, nil, nil
+	NetRouteInv(MSG_TX, &tx.Hash, src)
+	if len(src.PendingInvs) != 0 || len(old.PendingInvs) != 1 || len(dst.PendingInvs) != 1 ||
+		!bytes.Equal(old.PendingInvs[0][:], testInv(MSG_TX, &tx.Hash)) ||
+		!bytes.Equal(dst.PendingInvs[0][:], testInv(MSG_WTX, tx.WTxID())) {
+		t.Fatal("wrong announcements")
+	}
+
+	dst.processGetData(bytes.NewReader(testInv(MSG_WTX, tx.WTxID())))
+	if !t.sent(dst, tx.Raw) {
+		t.Fatal("not served by wtxid")
+	}
+	dst.processGetData(bytes.NewReader(testInv(MSG_WITNESS_TX, &tx.Hash)))
+	if !t.sent(dst, tx.Raw) {
+		t.Fatal("not served by txid")
+	}
+	dst.processGetData(bytes.NewReader(testInv(MSG_WTX, &tx.Hash)))
+	if t.sent(dst, tx.Raw) {
+		t.Fatal("served by txid given as wtxid")
+	}
+}
+
+// The original must be fetched, no matter if the altered copy came first.
+func TestWtxidAlteredOrphan(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	bad, honest, same, late := t.wpeer(true), t.wpeer(true), t.wpeer(true), t.wpeer(false)
+	p := t.tx(t.utxo(1), 90000, []byte{0x51})
+	good := t.tx(p.Hash.Hash, 80000, []byte{0x51})
+	altered := t.tx(p.Hash.Hash, 80000, []byte{0x01}, []byte{0x51})
+
+	if !bad.WTxInvNotify(altered.WTxID().Hash[:]) {
+		t.Fatal("altered not requested")
+	}
+	t.send(bad, altered)
+	if same.WTxInvNotify(altered.WTxID().Hash[:]) {
+		t.Fatal("the same tx requested again")
+	}
+	if !honest.WTxInvNotify(good.WTxID().Hash[:]) {
+		t.Fatal("original not requested")
+	}
+	t.send(honest, good)
+	if late.WTxInvNotify(good.WTxID().Hash[:]) {
+		t.Fatal("original requested over again")
+	}
+	t.sent(honest, nil)
+	t.send(honest, p)
+	if t.sent(same, testInv(MSG_WTX, altered.WTxID())) || !t.sent(honest, testInv(MSG_WTX, good.WTxID())) {
+		t.Fatal("wrong peer asked for the original")
+	}
+	t.send(honest, good)
+	if !t.inPool(good) {
+		t.Fatal("original not accepted")
+	}
+	t.noLeaks()
+	if same.WTxInvNotify(altered.WTxID().Hash[:]) {
+		t.Fatal("bad tx requested again")
+	}
+}
+
+// For txs without witness data both the ids are the same.
+func TestWtxidNoWitness(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	w, old, w2 := t.wpeer(true), t.peer(true), t.wpeer(true)
+	orphan := t.tx([32]byte{1, 2, 3}, 1000)
+	if !w.WTxInvNotify(orphan.WTxID().Hash[:]) || old.TxInvNotify(orphan.Hash.Hash[:]) {
+		t.Fatal("wrong peer asked")
+	}
+	t.send(w, orphan)
+	r := txRequests[orphan.Hash.BIdx()]
+	if r == nil || r.is_wtxid || !r.received || len(r.others) != 1 {
+		t.Fatal("wrong record", r)
+	}
+	if w2.WTxInvNotify(orphan.WTxID().Hash[:]) || len(r.others) != 2 {
+		t.Fatal("requested again")
+	}
+}
+
+// A tx with too low fee is not kept, but must not be downloaded from each peer.
+func TestWtxidLowFee(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	a, b := t.wpeer(true), t.wpeer(true)
+	low := t.tx(t.utxo(1), 100000-1, []byte{0x51})
+	common.SetMinFeePerKB(1000)
+	defer common.SetMinFeePerKB(0)
+	if !a.WTxInvNotify(low.WTxID().Hash[:]) {
+		t.Fatal("not requested")
+	}
+	t.send(a, low)
+	if t.inPool(low) || b.WTxInvNotify(low.WTxID().Hash[:]) {
+		t.Fatal("requested again")
+	}
+	t.noLeaks()
+}
+
+func TestInvWrongTxType(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	common.CFG.TXPool.Enabled = true
+	common.BlockChainSynchronized.Store(true)
+	defer func() {
+		common.CFG.TXPool.Enabled = false
+		common.BlockChainSynchronized.Store(false)
+	}()
+	old, w := t.peer(true), t.wpeer(true)
+	tx := t.tx(t.utxo(1), 90000, []byte{0x51})
+	old.ProcessInv(append([]byte{1}, testInv(MSG_WTX, tx.WTxID())...))
+	w.ProcessInv(append([]byte{1}, testInv(MSG_TX, &tx.Hash)...))
+	if len(txRequests) != 0 {
+		t.Fatal("wrong inv type accepted")
+	}
+	w.ProcessInv(append([]byte{1}, testInv(MSG_WTX, tx.WTxID())...))
+	if !t.sent(w, testInv(MSG_WTX, tx.WTxID())) {
+		t.Fatal("not requested by wtxid")
+	}
+	other := t.tx(t.utxo(2), 90000, []byte{0x51})
+	old.ProcessInv(append([]byte{1}, testInv(MSG_TX, &other.Hash)...))
+	if !t.sent(old, testInv(MSG_WITNESS_TX, &other.Hash)) {
+		t.Fatal("not requested by txid")
+	}
+}
+
+// Nodes that claim to be Bitcoin Core, but do not follow its handshake, must get banned.
+func TestFakeCore(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	for _, x := range []struct {
+		agent            string
+		version          uint32
+		wtxidrelay, spec bool
+		banned           bool
+	}{
+		{"/Satoshi:25.1.0/", 70016, false, false, true},
+		{"/Satoshi:32.1.0/", 70017, false, false, true},
+		{"/Satoshi:25.1.0/", 70016, true, false, false},
+		{"/Satoshi:25.1.0/", 70016, false, true, false},
+		{"/Satoshi:0.20.1/", 70015, false, false, false},
+		{"/other:1.0/", 70016, false, false, false},
+	} {
+		c := t.peer(false)
+		c.Node.Agent, c.Node.Version, c.X.IsSpecial = x.agent, x.version, x.spec
+		if x.wtxidrelay {
+			c.wtxidRelayRcvd()
+		}
+		c.verackRcvd()
+		c.verackRcvd()
+		if c.banit != x.banned || c.IsBroken() != x.banned {
+			t.Fatal("wrong decision", x, c.banit)
+		}
 	}
 }

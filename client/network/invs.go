@@ -18,8 +18,11 @@ const (
 	MSG_TX            = uint32(1)
 	MSG_BLOCK         = uint32(2)
 	MSG_CMPCT_BLOCK   = uint32(4)
+	MSG_WTX           = uint32(5) // like MSG_WITNESS_TX, but with wtxid (BIP339)
 	MSG_WITNESS_TX    = uint32(MSG_TX | MSG_WITNESS_FLAG)
 	MSG_WITNESS_BLOCK = uint32(MSG_BLOCK | MSG_WITNESS_FLAG)
+
+	WTXID_RELAY_VERSION = 70016 // peers with a lower protocol version do not support BIP339
 )
 
 func blockReceived(bh *btc.Uint256) (ok bool) {
@@ -69,7 +72,7 @@ func (c *OneConnection) ProcessInv(pl []byte) {
 		return
 	}
 
-	var txs2get []byte // txids
+	var txs2get []byte // 36 bytes each, as in the getdata message
 	for i := 0; i < cnt; i++ {
 		typ := binary.LittleEndian.Uint32(pl[of : of+4])
 		c.Mutex.Lock()
@@ -102,10 +105,16 @@ func (c *OneConnection) ProcessInv(pl []byte) {
 					common.CountSafe("InvBlockOld")
 				}
 			}
-		case MSG_TX:
-			if common.AcceptTx() {
-				if c.TxInvNotify(pl[of+4 : of+36]) {
-					txs2get = append(txs2get, pl[of+4:of+36]...)
+		case MSG_TX, MSG_WTX:
+			if (typ == MSG_WTX) != c.Node.WtxidRelay {
+				common.CountSafe("InvTxWrongType") // the peer must only use the type that we have agreed on
+			} else if common.AcceptTx() {
+				if typ == MSG_WTX {
+					if c.WTxInvNotify(pl[of+4 : of+36]) {
+						txs2get = appendTxInv(txs2get, MSG_WTX, pl[of+4:of+36])
+					}
+				} else if c.TxInvNotify(pl[of+4 : of+36]) {
+					txs2get = appendTxInv(txs2get, MSG_WITNESS_TX, pl[of+4:of+36])
 				}
 			} else {
 				common.CountSafe("InvTxIgnored")
@@ -122,35 +131,52 @@ func (c *OneConnection) ProcessInv(pl []byte) {
 
 func NetRouteInv(typ uint32, h *btc.Uint256, fromConn *OneConnection) uint32 {
 	var fee_spkb uint64
+	var wtxid *btc.Uint256
 	if typ == MSG_TX {
 		txpool.TxMutex.Lock()
 		if tx, ok := txpool.TransactionsToSend[h.BIdx()]; ok {
 			fee_spkb = (4000 * tx.Fee) / uint64(tx.Weight())
+			wtxid = tx.WTxID()
 		} else {
 			fmt.Println("NetRouteInv: txid", h.String(), "not in mempool")
 		}
 		txpool.TxMutex.Unlock()
 	}
-	return NetRouteInvExt(typ, h, fromConn, fee_spkb)
+	return NetRouteInvExt(typ, h, wtxid, fromConn, fee_spkb)
 }
 
 // NetRouteInvExt is called from the main thread (or from a UI).
-func NetRouteInvExt(typ uint32, h *btc.Uint256, fromConn *OneConnection, fee_spkb uint64) (cnt uint32) {
+// For MSG_TX, h is the txid and wtxid is used for the peers that support BIP339 (they get MSG_WTX instead).
+func NetRouteInvExt(typ uint32, h, wtxid *btc.Uint256, fromConn *OneConnection, fee_spkb uint64) (cnt uint32) {
 	common.CountSafePar("NetRouteInv-", typ)
 
 	// Prepare the inv
-	inv := new([36]byte)
-	binary.LittleEndian.PutUint32(inv[0:4], typ)
-	copy(inv[4:36], h.Bytes())
+	make_inv := func(typ uint32, h *btc.Uint256) (inv *[36]byte) {
+		inv = new([36]byte)
+		binary.LittleEndian.PutUint32(inv[0:4], typ)
+		copy(inv[4:36], h.Bytes())
+		return
+	}
+	inv_std := make_inv(typ, h)
+	var inv_wtx *[36]byte
+	if typ == MSG_TX && wtxid != nil {
+		inv_wtx = make_inv(MSG_WTX, wtxid)
+	}
 
 	// Append it to PendingInvs in each open connection
 	Mutex_net.Lock()
 	for _, v := range OpenCons {
 		if v != fromConn { // except the one that this inv came from
 			send_inv := true
+			inv := inv_std
 			v.Mutex.Lock()
 			if typ == MSG_TX {
-				if v.Node.DoNotRelayTxs {
+				if v.Node.WtxidRelay {
+					inv = inv_wtx
+				}
+				if inv == nil {
+					send_inv = false // the tx is not in the mempool
+				} else if v.Node.DoNotRelayTxs {
 					send_inv = false
 					common.CountSafe("SendInvNoTxNode")
 				} else if v.X.MinFeeSPKB > 0 && uint64(v.X.MinFeeSPKB) > fee_spkb {

@@ -81,11 +81,17 @@ func (c *OneConnection) processGetData(b *bytes.Reader) {
 				//fmt.Println("BlockGetExt-2 failed for", hash.String(), er.Error())
 				//notfound = append(notfound, h[:]...)
 			}
-		} else if typ == MSG_WITNESS_TX { // Note: MSG_TX is no longer supported
+		} else if typ == MSG_WITNESS_TX || typ == MSG_WTX { // Note: MSG_TX is no longer supported
 			common.CountSafe("GetdataTxSw")
 			// ransaction
+			var tx *txpool.OneTxToSend
 			txpool.TxMutex.Lock()
-			if tx, ok := txpool.TransactionsToSend[btc.NewUint256(h[4:]).BIdx()]; ok && tx.Blocked == 0 {
+			if typ == MSG_WTX {
+				tx = txpool.GetByWTxID(btc.NewUint256(h[4:]))
+			} else {
+				tx = txpool.TransactionsToSend[btc.NewUint256(h[4:]).BIdx()]
+			}
+			if tx != nil && tx.Blocked == 0 {
 				tx.SentCnt++
 				tx.Lastsent = time.Now()
 				txpool.TxMutex.Unlock()

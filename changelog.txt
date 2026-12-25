@@ -9,6 +9,7 @@
 * Client/TXPool: fixed a transaction ending up both in the mempool and on the rejected list, if it was waiting to be processed while a block containing it was being undone
 * Client/TXPool: scripts of replaced transactions are no longer verified again when they get mined, as it was meant to be
 * Client/RPC: "getblocktemplate" selects transactions with the highest fees (before it was random); "getwork" no longer runs out of transactions after being called many times, nor includes children of transactions that were skipped, nor reads the mempool without locking it
+* Client/Net: support for BIP339 (protocol version 70016) - transactions are announced and requested by wtxid, when the peer supports it, so a copy with altered witness data does not stop us from downloading the original; nodes that only pretend to be Bitcoin Core (they skip "wtxidrelay" in the handshake and then never respond to anything) get banned, instead of taking most of the connections
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

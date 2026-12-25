@@ -993,6 +993,12 @@ func (c *OneConnection) Run() {
 				c.sendGetHeaders()
 			}
 
+		case "wtxidrelay":
+			c.wtxidRelayRcvd()
+
+		case "verack":
+			c.verackRcvd()
+
 		case "sendheaders":
 			c.Mutex.Lock()
 			c.Node.SendHeaders = true

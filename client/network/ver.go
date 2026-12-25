@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,6 +203,9 @@ func (c *OneConnection) HandleVersion(pl []byte) error {
 		ExternalIpMutex.Unlock()
 	}
 
+	if c.Node.Version >= WTXID_RELAY_VERSION {
+		c.SendRawMsg("wtxidrelay", nil, false) // must be sent before verack
+	}
 	c.SendRawMsg("verack", []byte{}, false)
 	return nil
 }
@@ -326,6 +330,37 @@ func (c *OneConnection) AuthAckRcvd(cmd *BCmsg) {
 
 	if synchronized {
 		c.GetMPNow() // No point in asking non-synched nodes for their mempool
+	}
+}
+
+// wtxidRelayRcvd processes "wtxidrelay" message (BIP339).
+func (c *OneConnection) wtxidRelayRcvd() {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	if c.Node.VerackGot || c.Node.Version < WTXID_RELAY_VERSION {
+		c.cntInc("BadWtxidRelay")
+		return
+	}
+	c.Node.WtxidRelay = true
+	// forget the txs that we were going to announce by txid
+	c.PendingInvs = slices.DeleteFunc(c.PendingInvs, func(inv *[36]byte) bool {
+		return binary.LittleEndian.Uint32(inv[:4]) == MSG_TX
+	})
+}
+
+// verackRcvd processes "verack" message, which ends the handshake.
+func (c *OneConnection) verackRcvd() {
+	c.Mutex.Lock()
+	first := !c.Node.VerackGot
+	c.Node.VerackGot = true
+	// Each Bitcoin Core that has protocol version 70016 (or higher) sends "wtxidrelay" before "verack".
+	// There are many nodes that only pretend to be Core and do not do it. They never respond to anything after
+	// the handshake, but would take most of our connections (and learn about our txs), so do not talk to them.
+	fake := first && !c.Node.WtxidRelay && c.Node.Version >= WTXID_RELAY_VERSION && !c.X.IsSpecial &&
+		strings.HasPrefix(c.Node.Agent, "/Satoshi:")
+	c.Mutex.Unlock()
+	if fake {
+		c.DoS("FakeCore")
 	}
 }
 

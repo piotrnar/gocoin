@@ -151,6 +151,27 @@ func checkMempoolTxs() (dupa int) {
 	return
 }
 
+func checkWtxIndex() (dupa int) {
+	check := func(tx *btc.Tx) {
+		if tx.SegWit == nil {
+			return
+		}
+		if bidx, ok := wtxIndex[tx.WTxID().BIdx()]; !ok || bidx != tx.Hash.BIdx() {
+			dupa++
+			fmt.Println(dupa, "Tx", tx.Hash.String(), "not found by its wtxid", ok)
+		}
+	}
+	for _, t2s := range TransactionsToSend {
+		check(t2s.Tx)
+	}
+	for _, txr := range TransactionsRejected {
+		if txr.Tx != nil {
+			check(txr.Tx)
+		}
+	}
+	return
+}
+
 func checkRejectedTxs() (dupa int) {
 	var w4i_cnt int
 	var spent_cnt int
@@ -431,6 +452,7 @@ func MempoolCheck() bool {
 	var dupa int
 	dupa += checkFootprints()
 	dupa += checkMempoolTxs()
+	dupa += checkWtxIndex()
 	dupa += checkRejectedTxs()
 	dupa += checkTRSortIndex()
 	dupa += checkRejectedSpentOutputs()
