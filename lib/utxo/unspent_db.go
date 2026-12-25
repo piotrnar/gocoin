@@ -1,13 +1,14 @@
 package utxo
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,13 @@ var (
 var Memory_Malloc = func(le int) *[]byte {
 	p := make([]byte, le)
 	return &p
+}
+
+// Memory_MallocMany allocates memory for many records at once
+var Memory_MallocMany = func(sizes []int, res []*[]byte) {
+	for i, le := range sizes {
+		res[i] = Memory_Malloc(le)
+	}
 }
 
 var Memory_Free = func(*[]byte) {
@@ -157,294 +165,411 @@ func NewUnspentDb(opts *NewUnspentOpts) (db *UnspentDB) {
 	}
 
 	// Load data from disk
-	var cnt_dwn, cnt_dwn_from, perc int
-	var le uint64
-	var u64, tot_recs uint64
-	var info string
-	var rd *bufio.Reader
-	var of *os.File
-
-	const BUFFERS_CNT = 6
-	const CHANNEL_SIZE = BUFFERS_CNT - 2
-	const RECS_PACK_SIZE = 0x10000
-	var wg sync.WaitGroup
-	type one_rec struct {
-		b *[]byte
-		k UtxoKeyType
-	}
-	//var rec *one_rec
-	var rec_idx, pool_idx int
-	var recpool [BUFFERS_CNT][RECS_PACK_SIZE]one_rec
-	var ch chan []one_rec
-	var recs []one_rec
-
-	fname := "UTXO.db"
-
-redo:
-	of, er := os.Open(db.dir_utxo + fname)
-	if er != nil {
-		goto fatal_error
-	}
-
-	rd = bufio.NewReaderSize(of, 0x40000) // read ahed buffer size
-
-	er = binary.Read(rd, binary.LittleEndian, &u64)
-	if er != nil {
-		goto fatal_error
-	}
-	db.LastBlockHeight = uint32(u64)
-
-	// If the highest bit of the block number is set, the UTXO records are compressed
-	db.ComprssedUTXO = (u64 & 0x8000000000000000) != 0
-
-	db.LastBlockHash = make([]byte, 32)
-	_, er = rd.Read(db.LastBlockHash)
-	if er != nil {
-		goto fatal_error
-	}
-	er = binary.Read(rd, binary.LittleEndian, &u64)
-	if er != nil {
-		goto fatal_error
-	}
-
-	//fmt.Println("Last block height", db.LastBlockHeight, "   Number of records", u64)
-	cnt_dwn_from = int(u64 / 100)
-	perc = 0
-
-	for i := range db.HashMap {
-		db.HashMap[i] = make(map[UtxoKeyType]*[]byte, int(u64)/256)
-	}
-	if db.ComprssedUTXO {
-		info = fmt.Sprint("\rLoading ", u64, " compressed txs from ", fname, " - ")
-	} else {
-		info = fmt.Sprint("\rLoading ", u64, " plain txs from ", fname, " - ")
-	}
-
-	// use background routine for map updates
-	ch = make(chan []one_rec, CHANNEL_SIZE)
-	recs = recpool[pool_idx][:]
-	wg.Add(1)
-	go func() {
-		for {
-			if recs := <-ch; recs == nil {
-				wg.Done()
-				return
-			} else {
-				for _, r := range recs {
-					db.HashMap[r.k[0]][r.k] = r.b
-				}
+	for _, fname := range []string{"UTXO.db", "UTXO.old"} {
+		er := db.load(fname, opts.AbortNow)
+		if er == nil {
+			atomic.StoreUint32(&db.CurrentHeightOnDisk, db.LastBlockHeight)
+			if db.ComprssedUTXO {
+				NewUtxoRecOwn = NewUtxoRecOwnC
+				OneUtxoRec = OneUtxoRecC
+				Serialize = SerializeC
+				nextOut = nextOutC
 			}
+			return
 		}
-	}()
-
-	for tot_recs = 0; tot_recs < u64; tot_recs++ {
-		if opts.AbortNow != nil && *opts.AbortNow {
-			break
-		}
-		le, er = btc.ReadVLen(rd)
-		if er != nil {
-			goto fatal_error
-		}
-
-		rec := &recs[rec_idx]
-		rec.b = Memory_Malloc(int(le))
-		if _, er = io.ReadFull(rd, *rec.b); er != nil {
-			goto fatal_error
-		}
-		copy(rec.k[:], (*rec.b)[:])
-		db.dataSize.Add(int64(le))
-
-		if rec_idx == len(recs)-1 {
-			ch <- recs
-			rec_idx = 0
-			pool_idx = (pool_idx + 1) % BUFFERS_CNT
-			recs = recpool[pool_idx][:]
-		} else {
-			rec_idx++
-		}
-
-		if cnt_dwn == 0 {
-			fmt.Print(info, perc, "% complete ... ")
-			perc++
-			cnt_dwn = cnt_dwn_from
-		} else {
-			cnt_dwn--
-		}
-	}
-	if rec_idx > 0 {
-		ch <- recs[:rec_idx]
-	}
-	ch <- nil
-	wg.Wait()
-	of.Close()
-
-	fmt.Print("\r                                                                 \r")
-
-	atomic.StoreUint32(&db.CurrentHeightOnDisk, db.LastBlockHeight)
-	if db.ComprssedUTXO {
-		NewUtxoRecOwn = NewUtxoRecOwnC
-		OneUtxoRec = OneUtxoRecC
-		Serialize = SerializeC
-		nextOut = nextOutC
+		fmt.Println(er.Error())
+		db.LastBlockHeight = 0
+		db.LastBlockHash = nil
+		db.ComprssedUTXO = opts.CompressRecords
 	}
 
-	return
-
-fatal_error:
-	if of != nil {
-		of.Close()
-	}
-
-	fmt.Println(er.Error())
-	if fname != "UTXO.old" {
-		fname = "UTXO.old"
-		goto redo
-	}
-	db.LastBlockHeight = 0
-	db.LastBlockHash = nil
 	for i := range db.HashMap {
 		db.HashMap[i] = make(map[UtxoKeyType]*[]byte, 100e3)
 	}
-
 	return
 }
 
-func (db *UnspentDB) save() {
-	//var cnt_dwn, cnt_dwn_from, perc int
-	var abort, hurryup, check_time bool
-	var total_records, current_record, data_progress, time_progress int64
+const (
+	fileBufSize  = 0x100000  // UTXO.db is read and written in chunks of about 1MB
+	fileBufRoom  = 0x10000   // free space at the front of a buffer, for the last record of the previous one
+	fileMaxRec   = 0x4000000 // no record can be that big, so the file must be corrupt
+	fileMaxTasks = 16        // more parallel tasks than this do not make it any faster
+	fileReadsCnt = 6         // a fast SSD needs parallel reads to show its full speed
+)
 
-	const save_buffer_min = 0x10000 // write in chunks of ~64KB
-	const save_buffer_cnt = 100
+func fileTasks() int {
+	return min(runtime.GOMAXPROCS(0), fileMaxTasks)
+}
 
-	os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
-	data_channel := make(chan []byte, save_buffer_cnt)
-	exit_channel := make(chan bool, 1)
+// fileBlock is a part of UTXO.db read from the disk
+type fileBlock struct {
+	buf []byte
+	er  error // io.EOF if this is the last block
+}
 
-	start_time := time.Now()
+// readBlocks reads the file from the given offset, several blocks at a time, but returns them in order.
+// Each block has fileBufRoom bytes of free space at the front.
+func readBlocks(of *os.File, off int64, buffers <-chan []byte, stop <-chan struct{}) <-chan chan fileBlock {
+	blocks := make(chan chan fileBlock, fileReadsCnt-1)
+	go func() {
+		defer close(blocks)
+		for ; ; off += fileBufSize {
+			var buf []byte
+			select {
+			case buf = <-buffers:
+			case <-stop:
+				return
+			}
+			res := make(chan fileBlock, 1)
+			go func(off int64) {
+				if buf == nil {
+					buf = make([]byte, fileBufRoom+fileBufSize)
+				}
+				n, er := of.ReadAt(buf[fileBufRoom:cap(buf)], off)
+				res <- fileBlock{buf: buf[:fileBufRoom+n], er: er}
+			}(off)
+			select {
+			case blocks <- res:
+			case <-stop:
+				<-res // so the file does not get closed while being read
+				return
+			}
+		}
+	}()
+	return blocks
+}
 
-	for _i := range db.HashMap {
-		total_records += int64(len(db.HashMap[_i]))
+// load reads all the records from the given file.
+// This goroutine only finds out where the records are, as the rest of the work (reading the file,
+// allocating memory, copying the data and updating the maps) can be done in parallel.
+func (db *UnspentDB) load(fname string, abort *bool) (er error) {
+	var hdr [8 + 32 + 8]byte
+
+	of, er := os.Open(db.dir_utxo + fname)
+	if er != nil {
+		return
+	}
+	defer of.Close()
+
+	if _, er = io.ReadFull(of, hdr[:]); er != nil {
+		return
+	}
+	u64 := binary.LittleEndian.Uint64(hdr[:8])
+	db.LastBlockHeight = uint32(u64)
+	// If the highest bit of the block number is set, the UTXO records are compressed
+	db.ComprssedUTXO = (u64 & 0x8000000000000000) != 0
+	db.LastBlockHash = append([]byte(nil), hdr[8:40]...)
+	tot_recs := binary.LittleEndian.Uint64(hdr[40:])
+	if fi, e := of.Stat(); e == nil && tot_recs > uint64(fi.Size())/UtxoIdxLen {
+		return errors.New(fname + " is corrupt")
 	}
 
-	buf := bytes.NewBuffer(make([]byte, 0, save_buffer_min+0x1000)) // add 4K extra for the last record (it will still be able to grow over it)
+	sys.Parallel(len(db.HashMap), 1, 1, func(i, _ int) {
+		db.HashMap[i] = make(map[UtxoKeyType]*[]byte, int(tot_recs)/len(db.HashMap))
+	})
+
+	info := fmt.Sprint("\rLoading ", tot_recs, " plain txs from ", fname, " - ")
+	if db.ComprssedUTXO {
+		info = fmt.Sprint("\rLoading ", tot_recs, " compressed txs from ", fname, " - ")
+	}
+
+	type chunk struct {
+		buf  []byte // the entire buffer, to be used again
+		recs []byte // complete records
+		cnt  int
+	}
+	var wg sync.WaitGroup
+	tasks := fileTasks()
+	chunks := make(chan chunk, tasks)
+	buffers := make(chan []byte, 2*tasks+fileReadsCnt)
+	for i := 0; i < cap(buffers); i++ {
+		buffers <- nil // these get allocated when needed
+	}
+	for i := 0; i < tasks; i++ {
+		wg.Add(1)
+		go func() {
+			for c := range chunks {
+				db.loadRecords(c.recs, c.cnt)
+				buffers <- c.buf
+			}
+			wg.Done()
+		}()
+	}
+
+	stop := make(chan struct{})
+	blocks := readBlocks(of, int64(len(hdr)), buffers, stop)
+	var cnt, perc uint64
+	var tail []byte // incomplete record from the end of the previous block
+	for cnt < tot_recs && er == nil && (abort == nil || !*abort) {
+		block := <-<-blocks
+		var dat []byte
+		if len(tail) <= fileBufRoom {
+			dat = block.buf[fileBufRoom-len(tail):]
+			copy(dat, tail)
+		} else {
+			dat = append(tail, block.buf[fileBufRoom:]...)
+			tail = nil
+		}
+
+		var pos, recs int
+		for cnt < tot_recs {
+			le, n := btc.VLen(dat[pos:])
+			if n != 0 && (le < UtxoIdxLen || le > fileMaxRec) {
+				er = errors.New(fname + " is corrupt")
+				break
+			}
+			if n == 0 || le > len(dat)-pos-n {
+				if block.er != nil {
+					er = fmt.Errorf("%s is incomplete: %w", fname, block.er)
+				}
+				break
+			}
+			pos += n + le
+			recs++
+			cnt++
+		}
+		tail = append(tail[:0], dat[pos:]...)
+		chunks <- chunk{buf: block.buf, recs: dat[:pos], cnt: recs}
+
+		if tot_recs > 0 && 100*cnt/tot_recs != perc {
+			perc = 100 * cnt / tot_recs
+			fmt.Print(info, perc, "% complete ... ")
+		}
+	}
+	close(stop)
+	close(chunks)
+	for b := range blocks {
+		<-b // wait for the unfinished reads, before closing the file
+	}
+	wg.Wait()
+	fmt.Print("\r                                                                 \r")
+
+	if er != nil { // free the records that have been loaded so far
+		for i := range db.HashMap {
+			for _, v := range db.HashMap[i] {
+				Memory_Free(v)
+			}
+			db.HashMap[i] = nil
+		}
+		db.dataSize.Store(0)
+	}
+	return
+}
+
+// loadRecords adds cnt records from the given part of UTXO.db file to the maps.
+func (db *UnspentDB) loadRecords(dat []byte, cnt int) {
+	var size int64
+	sizes := make([]int, cnt)
+	recs := make([]*[]byte, cnt)
+	pos := 0
+	for i := range sizes {
+		le, n := btc.VLen(dat[pos:])
+		sizes[i] = le
+		size += int64(le)
+		pos += n + le
+	}
+	Memory_MallocMany(sizes, recs)
+	pos = 0
+	for i := range recs {
+		_, n := btc.VLen(dat[pos:])
+		pos += n
+		pos += copy(*recs[i], dat[pos:])
+	}
+	db.dataSize.Add(size)
+
+	// The records are stored map by map, so do not lock the mutex for each of them
+	locked := -1
+	for _, rec := range recs {
+		k := UtxoKeyType(*rec)
+		if m := int(k[0]); m != locked {
+			if locked >= 0 {
+				db.MapMutex[locked].Unlock()
+			}
+			db.MapMutex[m].Lock()
+			locked = m
+		}
+		db.HashMap[locked][k] = rec
+	}
+	if locked >= 0 {
+		db.MapMutex[locked].Unlock()
+	}
+}
+
+// save stores all the records in UTXO.db file.
+// The content of the file is prepared by parallel tasks, each one taking care of a different map.
+// This also mixes chunks from different maps in the file, so they can be loaded in parallel later.
+func (db *UnspentDB) save() {
+	type chunk struct {
+		buf  []byte
+		recs int
+	}
+	var wg sync.WaitGroup
+	var next_map atomic.Int32
+	var total_records, records_done int
+
+	defer db.writingDone.Done()
+	defer db.WritingInProgress.Clr()
+
+	os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
+
+	start_time := time.Now()
+	time_target := UTXO_WRITING_TIME_TARGET
+	hurryup := time_target == 0
+
+	for i := range db.HashMap {
+		total_records += len(db.HashMap[i])
+	}
+
+	tasks := fileTasks()
+	buffers := make(chan []byte, 3*tasks)
+	for i := 0; i < cap(buffers); i++ {
+		buffers <- nil // these get allocated when needed
+	}
+	// There are not enough buffers to fill up any of the two channels, so writing to them never blocks
+	chunks := make(chan chunk, cap(buffers))
+	data_channel := make(chan []byte, cap(buffers)+1)
+	aborted := make(chan struct{})
+
+	hdr := make([]byte, 0, 8+32+8)
 	u64 := uint64(db.LastBlockHeight)
 	if db.ComprssedUTXO {
 		u64 |= 0x8000000000000000
 	}
-	binary.Write(buf, binary.LittleEndian, u64)
-	buf.Write(db.LastBlockHash)
-	binary.Write(buf, binary.LittleEndian, uint64(total_records))
+	hdr = binary.LittleEndian.AppendUint64(hdr, u64)
+	hdr = append(hdr, db.LastBlockHash...)
+	hdr = binary.LittleEndian.AppendUint64(hdr, uint64(total_records))
 
 	// The data is written in a separate process
 	// so we can abort without waiting for disk.
 	db.lastFileClosed.Add(1)
-	go func(fname string) {
-		of_, er := os.Create(fname)
-		if er != nil {
-			fmt.Println("Create file:", er.Error())
+	go db.writeFile(db.dir_utxo+btc.NewUint256(db.LastBlockHash).String()+".db.tmp", hdr, data_channel, buffers, aborted)
+
+	for i := 0; i < tasks; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var c chunk
+			for {
+				i := int(next_map.Add(1)) - 1
+				if i >= len(db.HashMap) {
+					break
+				}
+				db.MapMutex[i].RLock()
+				for _, v := range db.HashMap[i] {
+					if c.buf == nil {
+						select {
+						case c.buf = <-buffers:
+						case <-aborted:
+							db.MapMutex[i].RUnlock()
+							return
+						}
+						if c.buf == nil {
+							c.buf = make([]byte, 0, fileBufSize+0x1000) // add 4K extra for the last record (it will still be able to grow over it)
+						}
+						c.buf = c.buf[:0]
+					}
+					c.buf = append(btc.AppendVlen(c.buf, uint64(len(*v))), *v...)
+					c.recs++
+					if len(c.buf) >= fileBufSize {
+						chunks <- c
+						c = chunk{}
+					}
+				}
+				db.MapMutex[i].RUnlock()
+			}
+			if c.recs > 0 {
+				chunks <- c
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(chunks)
+	}()
+
+	// Pass the chunks to the disk, but not faster than UTXO_WRITING_TIME_TARGET tells
+	var pause <-chan time.Time
+	for {
+		in := chunks
+		if pause != nil {
+			in = nil
+		}
+		select {
+		case <-db.abortwritingnow:
+			close(aborted)
+			close(data_channel)
+			wg.Wait() // the maps may get modified after we return
 			return
-		}
 
-		of := bufio.NewWriter(of_)
+		case <-db.hurryup:
+			hurryup = true
+			pause = nil
 
-		var dat []byte
-		var abort, exit bool
+		case <-pause:
+			pause = nil
 
-		for !exit || len(data_channel) > 0 {
-			select {
-
-			case dat = <-data_channel:
-				if len(exit_channel) > 0 {
-					if abort = <-exit_channel; abort {
-						goto exit
-					} else {
-						exit = true
-					}
-				}
-				of.Write(dat)
-
-			case abort = <-exit_channel:
-				if abort {
-					goto exit
-				} else {
-					exit = true
+		case c, ok := <-in:
+			if !ok {
+				// writeFile() sets DirtyDB back, if it fails
+				db.DirtyDB.Clr()
+				atomic.StoreUint32(&db.CurrentHeightOnDisk, db.LastBlockHeight)
+				close(data_channel)
+				return
+			}
+			data_channel <- c.buf
+			records_done += c.recs
+			if !hurryup {
+				ahead := time.Duration(float64(time_target)*float64(records_done)/float64(total_records)) - time.Since(start_time)
+				if ahead > 0 {
+					pause = time.After(ahead)
 				}
 			}
 		}
-	exit:
-		if abort {
-			of_.Close() // abort
-			os.Remove(fname)
-		} else {
-			of.Flush()
-			of_.Close()
-			os.Rename(fname, db.dir_utxo+"UTXO.db")
-		}
-		db.lastFileClosed.Done()
-	}(db.dir_utxo + btc.NewUint256(db.LastBlockHash).String() + ".db.tmp")
-
-	if UTXO_WRITING_TIME_TARGET == 0 {
-		hurryup = true
 	}
-	for _i := range db.HashMap {
-		db.MapMutex[_i].RLock()
-		defer db.MapMutex[_i].RUnlock()
-		for _, v := range db.HashMap[_i] {
-			if check_time {
-				check_time = false
-				data_progress = int64(current_record<<20) / int64(total_records)
-				time_progress = int64(time.Since(start_time)<<20) / int64(UTXO_WRITING_TIME_TARGET)
-				if data_progress > time_progress {
-					select {
-					case <-db.abortwritingnow:
-						abort = true
-						goto finito
-					case <-db.hurryup:
-						hurryup = true
-					case <-time.After((time.Duration(data_progress-time_progress) * UTXO_WRITING_TIME_TARGET) >> 20):
-					}
-				}
-			}
+}
 
-			for len(data_channel) >= cap(data_channel) {
-				select {
-				case <-db.abortwritingnow:
-					abort = true
-					goto finito
-				case <-db.hurryup:
-					hurryup = true
-				case <-time.After(time.Millisecond):
-				}
-			}
+// writeFile creates UTXO.db from the header and the data received from the channel (until it gets closed).
+// The used buffers are given back, to be filled again.
+func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buffers chan<- []byte, aborted <-chan struct{}) {
+	defer db.lastFileClosed.Done()
 
-			btc.WriteVlen(buf, uint64(len(*v)))
-			buf.Write(*v)
-			if buf.Len() >= save_buffer_min {
-				data_channel <- buf.Bytes()
-				if !hurryup {
-					check_time = true
-				}
-				buf = bytes.NewBuffer(make([]byte, 0, save_buffer_min+0x1000)) // add 4K extra for the last record
-			}
+	of, er := os.Create(fname)
+	if er == nil {
+		_, er = of.Write(hdr)
+	}
+	var abort bool
+	for dat := range data {
+		select {
+		case <-aborted:
+			abort = true
+		default:
+		}
+		if er == nil && !abort {
+			_, er = of.Write(dat)
+		}
+		buffers <- dat
+	}
+	select {
+	case <-aborted:
+		abort = true
+	default:
+	}
 
-			current_record++
+	if of != nil {
+		if e := of.Close(); er == nil {
+			er = e
 		}
 	}
-finito:
-
-	if !abort && buf.Len() > 0 {
-		data_channel <- buf.Bytes()
+	if er == nil && !abort {
+		er = os.Rename(fname, db.dir_utxo+"UTXO.db")
 	}
-	exit_channel <- abort
-
-	if !abort {
-		db.DirtyDB.Clr()
-		//fmt.Println("utxo written OK in", time.Now().Sub(start_time).String(), timewaits)
-		atomic.StoreUint32(&db.CurrentHeightOnDisk, db.LastBlockHeight)
+	if er != nil && !abort {
+		fmt.Println("ERROR: UTXO.db not saved:", er.Error())
+		db.DirtyDB.Set()
 	}
-	db.WritingInProgress.Clr()
-	db.writingDone.Done()
+	if er != nil || abort {
+		os.Remove(fname)
+	}
 }
 
 // CommitBlockTxs commits the given add/del transactions to UTXO and Unwind DBs.

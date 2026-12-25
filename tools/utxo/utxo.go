@@ -115,6 +115,7 @@ func main() {
 	if gc == -1 {
 		fmt.Println("Using designated memory allocator")
 		utxo.Memory_Malloc = Memory.Malloc
+		utxo.Memory_MallocMany = Memory.MallocMany
 		utxo.Memory_Free = Memory.Free
 	} else {
 		fmt.Println("Using native Go heap with GC target of", gc)

@@ -157,21 +157,51 @@ func (a *Allocator) Malloc(size int) (r *[]byte) {
 	// Small allocation - spread them between the sets
 	class += a.ClassCont * int(uint64(alloc_cnt)%classSets)
 	a.classMu[class].Lock()
+	r = a.mallocShared(class, size)
+	a.classMu[class].Unlock()
+	return
+}
 
+// MallocMany does the same as calling Malloc for each of the sizes, storing the results in res.
+// It is much faster when used by parallel tasks, as it locks each mutex only once.
+func (a *Allocator) MallocMany(sizes []int, res []*[]byte) {
+	var first [256]int32 // for each class: index of its first size, plus one
+	next := make([]int32, len(sizes))
+	set := a.ClassCont * int(uint64(a.Allocs.Add(int64(len(sizes))))%classSets)
+	for i, size := range sizes {
+		if class := a.getSizeClass(size + sliceHdrLen); class >= 0 {
+			next[i] = first[class+set]
+			first[class+set] = int32(i + 1)
+		} else {
+			a.Allocs.Add(-1) // Malloc will count it again
+			res[i] = a.Malloc(size)
+		}
+	}
+	for class, idx := range first {
+		if idx != 0 {
+			a.classMu[class].Lock()
+			for ; idx != 0; idx = next[idx-1] {
+				res[idx-1] = a.mallocShared(class, sizes[idx-1])
+			}
+			a.classMu[class].Unlock()
+		}
+	}
+}
+
+// mallocShared allocates size bytes from the given class.
+// Must be called while holding classMu[class].
+func (a *Allocator) mallocShared(class, size int) *[]byte {
 	if a.lists[class] == 0 && a.pages[class] == 0 {
 		// Need a new page - mmap is expensive but this path is infrequent
 		// (only when a class runs completely dry)
 		p, err := a.mmapSharedPage()
 		if err != nil {
-			a.classMu[class].Unlock()
 			return nil
 		}
 		a.linkSharedPage(class, p)
 	}
 
 	p, err := a.uintptrMallocShared(class)
-	a.classMu[class].Unlock()
-
 	if p == 0 || err != nil {
 		return nil
 	}
