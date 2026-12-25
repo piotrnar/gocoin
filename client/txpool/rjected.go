@@ -28,6 +28,8 @@ var (
 	// Inputs that are being used by TransactionsRejected
 	// Each record points to one TransactionsRejected with Reason of 200 or more
 	RejectedSpentOutputs map[uint64][]btc.BIDX = make(map[uint64][]btc.BIDX)
+
+	lastBlockMined time.Time // when the last block was added to the chain
 )
 
 type OneTxRejected struct {
@@ -39,6 +41,7 @@ type OneTxRejected struct {
 	Footprint uint32
 	ArrIndex  uint16
 	Reason    byte
+	Local     bool // loaded locally, so it must not be announced to the peers, nor assumed to have valid scripts
 }
 
 type OneWaitingList struct {
@@ -103,6 +106,25 @@ func TRIdIsZeroArrayRec(idx int) bool {
 		}
 	}
 	return true
+}
+
+// outdated returns true if the tx was rejected because of the state of the mempool (or the chain) from before
+// the last block. It may be fine now, so we do not refuse to take it again.
+func (txr *OneTxRejected) outdated() bool {
+	switch txr.Reason {
+	case TX_REJECTED_BAD_PARENT, TX_REJECTED_NOT_MINED, TX_REJECTED_CB_INMATURE, TX_REJECTED_RBF_LOWFEE,
+		TX_REJECTED_RBF_FINAL, TX_REJECTED_RBF_100, TX_REJECTED_CLUSTER_BIG:
+		return txr.Time.Before(lastBlockMined)
+	}
+	return false
+}
+
+// markRejectedLocal sets the Local flag of the given tx, if it is on the rejected list.
+// Make sure to call it with locked TxMutex.
+func markRejectedLocal(bidx btc.BIDX) {
+	if txr := TransactionsRejected[bidx]; txr != nil {
+		txr.Local = true
+	}
 }
 
 // Make sure to call it with locked TxMutex.
@@ -266,34 +288,45 @@ func rejectTx(tx *btc.Tx, why byte, missingid *btc.Uint256) {
 	//return rec
 }
 
-// call this function after the tx has been accepted,
-// to re-submit all txs that had been waiting for it
+// call this function after the tx has been accepted (or mined),
+// to re-submit all txs that had been waiting for it, or were rejected because of it
 // The ones that get accepted are added to orphansAccepted - see takeOrphansAccepted()
-func txAccepted(bidx btc.BIDX) {
-	recs2do := []btc.BIDX{bidx}
+func txAccepted(accepted *btc.Tx) {
+	recs2do := []*btc.Tx{accepted}
 	for delidx := 0; delidx < len(recs2do); delidx++ {
-		parent := recs2do[delidx]
-		wtg, found := WaitingForInputs[parent]
-		if !found {
-			continue
+		parent := recs2do[delidx].Hash.BIdx()
+
+		// Each tx is retried only once, so work on a copy of the list,
+		// as the original one changes while the records are removed (and possibly put back).
+		var ids []btc.BIDX
+		if wtg := WaitingForInputs[parent]; wtg != nil {
+			ids = slices.Clone(wtg.Ids)
+		}
+		// These ones are not waiting for the parent, but could not be accepted because of it
+		for vout := range recs2do[delidx].TxOut {
+			for _, id := range RejectedSpentOutputs[btc.UIdx(recs2do[delidx].Hash.Hash[:], uint32(vout))] {
+				if txr := TransactionsRejected[id]; txr != nil && txr.dueToParent() && !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
 		}
 
-		// Each waiting tx is retried only once, so work on a copy of the list,
-		// as the original one changes while the records are removed (and possibly put back).
-		for _, id := range slices.Clone(wtg.Ids) {
+		for _, id := range ids {
 			txr := TransactionsRejected[id]
-			if txr == nil || txr.Tx == nil || txr.Waiting4 == nil || txr.Waiting4.BIdx() != parent {
+			if txr == nil || txr.Tx == nil ||
+				!txr.dueToParent() && (txr.Waiting4 == nil || txr.Waiting4.BIdx() != parent) {
 				// removed in the meantime (e.g. by limitRejectedSizeIfNeeded)
 				common.CountSafe("TxRetryGone")
 				continue
 			}
 
 			tx := txr.Tx
+			local := txr.Local
 			txr.Delete()
-			res, t2s := processTx(&TxRcvd{Tx: tx})
+			res, t2s := processTx(&TxRcvd{Tx: tx, Trusted: local, Local: local}) // same as in SubmitLocalTx()
 			if res == 0 {
 				// if res was 0, t2s is not nil
-				recs2do = append(recs2do, t2s.Hash.BIdx())
+				recs2do = append(recs2do, t2s.Tx)
 				orphansAccepted = append(orphansAccepted, t2s)
 				common.CountSafe("TxRetryAccepted")
 				continue
@@ -309,9 +342,17 @@ func txAccepted(bidx btc.BIDX) {
 					res = TX_REJECTED_BAD_INPUT
 				}
 			}
+			if local {
+				markRejectedLocal(id)
+			}
 			common.CountSafePar("TxRetryRjctd-", res)
 		}
 	}
+}
+
+// dueToParent returns true if the tx was rejected because of its unconfirmed parent(s).
+func (txr *OneTxRejected) dueToParent() bool {
+	return txr.Reason == TX_REJECTED_BAD_PARENT || txr.Reason == TX_REJECTED_NOT_MINED || txr.Reason == TX_REJECTED_CLUSTER_BIG
 }
 
 func ReasonToString(reason byte) string {

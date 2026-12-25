@@ -75,6 +75,9 @@ func FeePackagesSysSize() (size int) {
 		size += len(FeePackages) * int(unsafe.Sizeof(*FeePackages[0]))
 		for _, fp := range FeePackages {
 			size += cap(fp.Txs) * int(unsafe.Sizeof(fp.Txs[0]))
+			for _, ch := range fp.chunks {
+				size += int(unsafe.Sizeof(ch)) + int(unsafe.Sizeof(*ch)) + 8*cap(ch.Txs)
+			}
 		}
 	}
 	return

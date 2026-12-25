@@ -3,14 +3,16 @@ package txpool
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/lib/btc"
 )
 
-func (rec *OneTxToSend) IIdx(key uint64) int {
+// IIdx returns the index of the input that spends the given output, or -1 if there is no such.
+func (rec *OneTxToSend) IIdx(po *btc.TxPrevOut) int {
 	for i, o := range rec.TxIn {
-		if o.Input.UIdx() == key {
+		if o.Input == *po {
 			return i
 		}
 	}
@@ -21,38 +23,20 @@ func (rec *OneTxToSend) IIdx(key uint64) int {
 func (tx *OneTxToSend) mined() {
 	// Go through all the tx's outputs and unmark MemInputs in txs that have been spending it
 	for vout := range tx.TxOut {
-		uidx := btc.UIdx(tx.Hash.Hash[:], uint32(vout))
-		if val, ok := SpentOutputs[uidx]; ok {
-			if rec, ok := TransactionsToSend[val]; ok {
-				if CheckForErrors() && rec.MemInputs == nil {
-					common.CountSafe("TxMinedMeminER1")
-					fmt.Println("ERROR: out just mined in", rec.Hash.String(), "- not marked as mem")
-					continue
-				}
-				idx := rec.IIdx(uidx)
-				if CheckForErrors() {
-					if idx < 0 {
-						common.CountSafe("TxMinedMeminER2")
-						fmt.Println("ERROR: out just mined. Was in SpentOutputs & mempool, but DUPA")
-						continue
-					}
-					if !rec.MemInputs[idx] {
-						fmt.Println("ERROR: ", rec.Hash.String(), "meminp", idx, "is already false")
-						fmt.Println("  ", rec.MemInputCnt, rec.MemInputs, rec.Footprint, rec.SysSize())
-					}
-				}
-				rec.MemInputs[idx] = false
-				rec.MemInputCnt--
-				common.CountSafe("TxMinedMeminCnt")
-				if rec.MemInputCnt == 0 {
-					common.CountSafe("TxMinedMeminTx")
-					rec.memInputsSet(nil)
-				}
-				SortListDirty = true // will need to resort after
-			} else {
+		if rec, idx := spenderOf(&tx.Hash.Hash, uint32(vout)); rec != nil {
+			if rec.MemInputs == nil || !rec.MemInputs[idx] {
 				common.CountSafe("TxMinedMeminERR")
-				fmt.Println("ERROR: out in SpentOutputs, but not in mempool")
+				fmt.Println("ERROR: out just mined in", rec.Hash.String(), "- input", idx, "not marked as mem")
+				continue
 			}
+			rec.MemInputs[idx] = false
+			rec.MemInputCnt--
+			common.CountSafe("TxMinedMeminCnt")
+			if rec.MemInputCnt == 0 {
+				common.CountSafe("TxMinedMeminTx")
+				rec.memInputsSet(nil)
+			}
+			SortListDirty = true // will need to resort after
 		}
 	}
 }
@@ -61,27 +45,20 @@ func (tx *OneTxToSend) mined() {
 func (tx *OneTxToSend) unmined() {
 	// Go through all the tx's outputs and mark MemInputs in txs that have been spending it
 	for vout := range tx.TxOut {
-		uidx := btc.UIdx(tx.Hash.Hash[:], uint32(vout))
-		if val, ok := SpentOutputs[uidx]; ok {
-			if rec := TransactionsToSend[val]; rec != nil {
-				if rec.MemInputs == nil {
-					rec.memInputsSet(make([]bool, len(rec.TxIn)))
-				}
-				idx := rec.IIdx(uidx)
-				if rec.MemInputs[idx] {
-					fmt.Println("ERROR: out", btc.NewUint256(tx.Hash.Hash[:]).String(), "-", idx, "already marked as MI")
-				} else {
-					rec.MemInputs[idx] = true
-					rec.MemInputCnt++
-					SortListDirty = true // will need to resort after
-					common.CountSafe("TxPutBackMemIn")
-				}
-				if CheckForErrors() && rec.Footprint != uint32(rec.SysSize()) {
-					fmt.Println("ERROR: MarkChildrenForMem footprint mismatch", rec.Footprint, uint32(rec.SysSize()))
-				}
+		if rec, idx := spenderOf(&tx.Hash.Hash, uint32(vout)); rec != nil {
+			if rec.MemInputs == nil {
+				rec.memInputsSet(make([]bool, len(rec.TxIn)))
+			}
+			if rec.MemInputs[idx] {
+				fmt.Println("ERROR: out", btc.NewUint256(tx.Hash.Hash[:]).String(), "-", idx, "already marked as MI")
 			} else {
-				fmt.Println("ERROR: MarkChildrenForMem: in SpentOutputs, but not in mempool")
-				common.CountSafe("TxPutBackMeminERR")
+				rec.MemInputs[idx] = true
+				rec.MemInputCnt++
+				SortListDirty = true // will need to resort after
+				common.CountSafe("TxPutBackMemIn")
+			}
+			if CheckForErrors() && rec.Footprint != uint32(rec.SysSize()) {
+				fmt.Println("ERROR: MarkChildrenForMem footprint mismatch", rec.Footprint, uint32(rec.SysSize()))
 			}
 		}
 	}
@@ -93,7 +70,11 @@ func txMined(tx *btc.Tx) {
 
 	var was_rejected, was_inpool bool
 
-	if rec, ok := TransactionsToSend[bidx]; ok {
+	if rec, ok := TransactionsToSend[bidx]; ok && rec.Hash.Hash != tx.Hash.Hash {
+		// a different tx with the same index - we cannot tell them apart later, so get rid of it
+		common.CountSafe("TxMinedCollision")
+		rec.Delete(true, 0)
+	} else if ok {
 		// if we have this tx in mempool, remove it and it should clean everything up nicely
 		common.CountSafe("TxMinedAccepted")
 		rec.mined()
@@ -108,20 +89,14 @@ func txMined(tx *btc.Tx) {
 		// if this tx was not in mempool, maybe another one is, that is spending the just-spent output(s)...
 		// NOTE: if the tx was in mempool all relevant SpentOutputs records were purged by rec.Delete() above
 		if !was_inpool {
-			if val, ok := SpentOutputs[idx]; ok {
+			if rec, _ := spenderOf(&inp.Input.Hash, inp.Input.Vout); rec != nil {
 				// ... in such case, make sure to discard it, along with all its children
-				if rec := TransactionsToSend[val]; rec != nil {
-					// there is this one...
-					common.CountSafePar("TxMinedUTXO-", rec.Local)
-					rec.Delete(true, 0) // NOTE: this does not remove relevant RejectedSpentOutputs record(s)
-					if CheckForErrors() {
-						if _, ok := SpentOutputs[idx]; ok {
-							fmt.Println("ERROR: SpentOutput was supposed to be deleted, but still here\n  ", inp.Input.String())
-						}
+				common.CountSafePar("TxMinedUTXO-", rec.Local)
+				rec.Delete(true, 0) // NOTE: this does not remove relevant RejectedSpentOutputs record(s)
+				if CheckForErrors() {
+					if _, ok := SpentOutputs[idx]; ok {
+						fmt.Println("ERROR: SpentOutput was supposed to be deleted, but still here\n  ", inp.Input.String())
 					}
-				} else {
-					fmt.Println("ERROR: Input SpentOutputs, but tx not in mempool\n  ", inp.Input.String())
-					delete(SpentOutputs, idx)
 				}
 			}
 		}
@@ -173,11 +148,12 @@ func txMined(tx *btc.Tx) {
 
 // BlockMined removes all the block's tx from the mempool.
 func BlockMined(bl *btc.Block) {
+	TxMutex.Lock()
+	lastBlockMined = time.Now() // see OneTxRejected.outdated()
 	if len(bl.Txs) < 2 {
+		TxMutex.Unlock()
 		return
 	}
-
-	TxMutex.Lock()
 	FeePackagesDirty = true
 	if len(TransactionsToSend) == 0 && len(TransactionsRejected) == 0 && len(TransactionsPending) == 0 &&
 		len(SpentOutputs) == 0 && len(RejectedSpentOutputs) == 0 && len(WaitingForInputs) == 0 {
@@ -190,7 +166,7 @@ func BlockMined(bl *btc.Block) {
 	}
 	// now check if any mempool txs are waiting for inputs which were just mined
 	for _, tx := range bl.Txs[1:] {
-		txAccepted(tx.Hash.BIdx())
+		txAccepted(tx)
 	}
 	orphans := takeOrphansAccepted()
 	TxMutex.Unlock()

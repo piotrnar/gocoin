@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
@@ -175,32 +175,14 @@ func GetWork(r *RpcGetWorkResp) {
 	bl.Txs = make([]*btc.Tx, 1)
 	bl.Txs[0] = make_coinbase_tx(height)
 
-	cpfp := txpool.GetSortedMempoolRBF()
-	//fmt.Println(len(cpfp), "transactions")
 	bl.Txs[0].SetHash(bl.Txs[0].SerializeNew()) // this will not be the final hash, but to get a propoer weight in the next line
-	cur_tx_weight := bl.Txs[0].Weight()
 
-	for _, v := range cpfp {
-		tx := v.Tx
-		if !tx.IsFinal(height, uint32(curtime)) {
-			continue
-		}
-
-		w := tx.Weight()
-		if cur_tx_weight+w > 4e6 {
-			//fmt.Println("Too many txs - max weight reached")
-			break
-		}
-
-		if sigops+v.SigopsCost > btc.MAX_BLOCK_SIGOPS_COST {
-			//fmt.Println("Too many sigops - limit to 999000 bytes")
-			return
-		}
-
-		bl.Txs = append(bl.Txs, tx)
+	txpool.TxMutex.Lock()
+	picked, _ := pickTxs(height, uint32(curtime), btc.MAX_BLOCK_WEIGHT-bl.Txs[0].Weight(), true)
+	txpool.TxMutex.Unlock()
+	for _, v := range picked {
+		bl.Txs = append(bl.Txs, v.Tx)
 		bl.Txs[0].TxOut[0].Value += v.Fee
-		cur_tx_weight += w
-		sigops += v.SigopsCost
 	}
 	update_witness_merkle(bl)
 
@@ -273,119 +255,57 @@ func GetNextBlockTemplate(r *GetBlockTemplateResp) {
 
 }
 
-/* memory pool transaction sorting stuff */
-type one_mining_tx struct {
-	*txpool.OneTxToSend
-	depends []uint
-	startat int
-}
-
-type sortedTxList []*one_mining_tx
-
-func (tl sortedTxList) Len() int           { return len(tl) }
-func (tl sortedTxList) Swap(i, j int)      { tl[i], tl[j] = tl[j], tl[i] }
-func (tl sortedTxList) Less(i, j int) bool { return tl[j].Fee < tl[i].Fee }
-
-var txs_so_far map[[32]byte]uint
-var totlen int
-var sigops uint64
-
-func get_next_tranche_of_txs(height, timestamp uint32) (res sortedTxList) {
-	var unsp *btc.TxOut
-	var all_inputs_found bool
-	for _, v := range txpool.TransactionsToSend {
-		tx := v.Tx
-
-		if !DO_SEGWIT && tx.SegWit != nil {
+// pickTxs returns the mempool's txs for the next block, the ones paying the most first, but parents always before
+// their children. For each tx it also returns the list of its parents in the block (the first tx has index 1).
+// Make sure to call it with locked TxMutex.
+func pickTxs(height, timestamp uint32, maxweight int, segwit bool) (res []*txpool.OneTxToSend, depends [][]uint) {
+	var weight int
+	var sigops uint64
+	picked := make(map[[32]byte]uint)
+next_tx:
+	for _, v := range txpool.GetSortedMempoolRBF() {
+		if !segwit && v.SegWit != nil || !v.IsFinal(height, timestamp) {
 			continue
 		}
-
-		if _, ok := txs_so_far[tx.Hash.Hash]; ok {
+		// if it does not fit, keep on looking for smaller ones
+		if weight+v.Weight() > maxweight || sigops+v.SigopsCost > btc.MAX_BLOCK_SIGOPS_COST {
 			continue
 		}
-
-		if !tx.IsFinal(height, timestamp) {
-			continue
-		}
-
-		if totlen+len(v.Raw) > 1e6 {
-			//fmt.Println("Too many txs - limit to 999000 bytes")
-			return
-		}
-		totlen += len(v.Raw)
-
-		if sigops+v.SigopsCost > btc.MAX_BLOCK_SIGOPS_COST {
-			//fmt.Println("Too many sigops - limit to 999000 bytes")
-			return
-		}
-		sigops += v.SigopsCost
-
-		all_inputs_found = true
-		var depends []uint
-		for i := range tx.TxIn {
-			unsp = common.BlockChain.Unspent.UnspentGet(&tx.TxIn[i].Input)
-			if unsp == nil {
-				// not found in the confirmed blocks
-				// check if txid is in txs_so_far
-				if idx, ok := txs_so_far[tx.TxIn[i].Input.Hash]; !ok {
-					// also not in txs_so_far
-					all_inputs_found = false
-					break
-				} else {
-					depends = append(depends, idx)
+		var deps []uint
+		for i, meminput := range v.MemInputs {
+			if meminput {
+				idx, ok := picked[v.TxIn[i].Input.Hash]
+				if !ok {
+					continue next_tx // the parent was skipped, so the child must be skipped as well
+				}
+				if !slices.Contains(deps, idx) {
+					deps = append(deps, idx)
 				}
 			}
 		}
-
-		if all_inputs_found {
-			res = append(res, &one_mining_tx{OneTxToSend: v, depends: depends, startat: 1 + len(txs_so_far)})
-		}
+		res = append(res, v)
+		depends = append(depends, deps)
+		picked[v.Hash.Hash] = uint(len(res))
+		weight += v.Weight()
+		sigops += v.SigopsCost
 	}
 	return
 }
 
 func GetTransactions(height, timestamp uint32) (res []OneTransaction, totfees uint64) {
-
 	txpool.TxMutex.Lock()
 	defer txpool.TxMutex.Unlock()
 
-	var cnt int
-	var sorted sortedTxList
-	txs_so_far = make(map[[32]byte]uint)
-	totlen = 0
-	sigops = 0
-	//fmt.Println("\ngetting txs from the pool of", len(txpool.TransactionsToSend), "...")
-	for {
-		new_piece := get_next_tranche_of_txs(height, timestamp)
-		if new_piece.Len() == 0 {
-			break
-		}
-		//fmt.Println("adding another", len(new_piece))
-		sort.Sort(new_piece)
-
-		for i := 0; i < len(new_piece); i++ {
-			txs_so_far[new_piece[i].Tx.Hash.Hash] = uint(1 + len(sorted) + i)
-		}
-
-		sorted = append(sorted, new_piece...)
-	}
-	/*if len(txs_so_far)!=len(txpool.TransactionsToSend) {
-		fmt.Println("ERROR: txs_so_far len", len(txs_so_far), " - please report!")
-	}*/
-	txs_so_far = nil // leave it for the garbage collector
-
-	res = make([]OneTransaction, len(sorted))
-	for cnt = 0; cnt < len(sorted); cnt++ {
-		v := sorted[cnt]
-		res[cnt].Data = hex.EncodeToString(v.Raw)
-		res[cnt].Hash = v.Tx.Hash.String()
-		res[cnt].Fee = v.Fee
-		res[cnt].Sigops = v.SigopsCost
-		res[cnt].Depends = v.depends
+	// leave some space for the block header and the coinbase tx
+	txs, depends := pickTxs(height, timestamp, btc.MAX_BLOCK_WEIGHT-4000, DO_SEGWIT)
+	res = make([]OneTransaction, len(txs))
+	for i, v := range txs {
+		res[i].Data = hex.EncodeToString(v.Raw)
+		res[i].Hash = v.Hash.String()
+		res[i].Fee = v.Fee
+		res[i].Sigops = v.SigopsCost
+		res[i].Depends = depends[i]
 		totfees += v.Fee
-		//fmt.Println("", cnt+1, v.Tx.Hash.String(), "  turn:", v.startat, "  spb:", int(v.Fee)/len(v.Data), "  depend:", fmt.Sprint(v.depends))
 	}
-
-	//fmt.Println("returning transacitons:", totlen, len(res))
 	return
 }

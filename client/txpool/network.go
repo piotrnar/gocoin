@@ -45,7 +45,7 @@ func needThisTxExt(id *btc.Uint256, cb func()) (why_not int) {
 	if tx, present := TransactionsToSend[id.BIdx()]; present {
 		tx.Lastseen = time.Now()
 		why_not = 1
-	} else if _, present := TransactionsRejected[id.BIdx()]; present {
+	} else if txr, present := TransactionsRejected[id.BIdx()]; present && !txr.outdated() {
 		why_not = 2
 	} else if _, present := TransactionsPending[id.BIdx()]; present {
 		why_not = 3
@@ -82,9 +82,44 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 	chk := new(txChecked)
 	var totout uint64
 
-	if !ntx.Unmined && ntx.Weight() > int(common.Get(&common.CFG.TXPool.MaxTxWeight)) {
-		rejectTx(tx, TX_REJECTED_TOO_BIG, nil)
-		return TX_REJECTED_TOO_BIG, nil
+	if !ntx.Unmined {
+		if _, ok := TransactionsToSend[tx.Hash.BIdx()]; ok {
+			// It got here in the meantime (e.g. from an undone block), so do not let it replace itself
+			common.CountSafe("TxAlreadyInPool")
+			return TX_REJECTED_NOT_PENDING, nil
+		}
+
+		if max := int(common.Get(&common.CFG.TXPool.MaxTxWeight)); ntx.Weight() > max {
+			// The witness data does not affect the txid and has not been verified yet, so anyone could have
+			// added it to someone else's tx. Only remember the txid, if the tx is too big without the witness.
+			if 4*int(tx.NoWitSize) > max {
+				rejectTx(tx, TX_REJECTED_TOO_BIG, nil)
+			} else {
+				common.CountSafe("TxRejected-TooBigWit")
+			}
+			return TX_REJECTED_TOO_BIG, nil
+		}
+
+		// Check if total output value is sane
+		for i := range tx.TxOut {
+			if tx.TxOut[i].Value <= btc.MAX_MONEY {
+				totout += tx.TxOut[i].Value
+			}
+			if tx.TxOut[i].Value > btc.MAX_MONEY || totout > btc.MAX_MONEY {
+				rejectTx(ntx.Tx, TX_REJECTED_BAD_VALUE, nil)
+				return TX_REJECTED_BAD_VALUE, nil
+			}
+		}
+
+		// Things that would make a block invalid
+		if tx.IsCoinBase() || tx.CheckTransaction() != nil {
+			rejectTx(tx, TX_REJECTED_FORMAT, nil)
+			return TX_REJECTED_FORMAT, nil
+		}
+	} else {
+		for i := range tx.TxOut {
+			totout += tx.TxOut[i].Value
+		}
 	}
 
 	// The same output must not be spent more than once (it would also count its value more than once)
@@ -120,6 +155,14 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 
 			ctx := TransactionsToSend[so]
 
+			if !ntx.Unmined && ctx.IIdx(&tx.TxIn[i].Input) < 0 {
+				// It is a different output, but with the same index, so we cannot keep both txs.
+				// This never happens by accident - someone must have searched for such txids.
+				common.CountSafe("TxInputCollision")
+				rejectTx(ntx.Tx, TX_REJECTED_BAD_INPUT, nil)
+				return TX_REJECTED_BAD_INPUT, nil
+			}
+
 			if !ntx.Unmined && !ntx.Trusted && ctx.Final {
 				rejectTx(ntx.Tx, TX_REJECTED_RBF_FINAL, nil)
 				return TX_REJECTED_RBF_FINAL, nil
@@ -147,7 +190,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 			}
 		}
 
-		if txinmem, ok := TransactionsToSend[btc.BIdx(tx.TxIn[i].Input.Hash[:])]; ok {
+		if txinmem := getMempoolTx(&tx.TxIn[i].Input.Hash); txinmem != nil {
 			if int(tx.TxIn[i].Input.Vout) >= len(txinmem.TxOut) {
 				rejectTx(ntx.Tx, TX_REJECTED_BAD_INPUT, nil)
 				return TX_REJECTED_BAD_INPUT, nil
@@ -171,7 +214,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 			pos[i] = common.BlockChain.Unspent.UnspentGet(&tx.TxIn[i].Input)
 			if pos[i] == nil {
 				if ntx.Unmined {
-					fmt.Println("ERROR: No UTXO for unmined tx", tx.TxIn[i].Input.String(), txinmem, ok)
+					fmt.Println("ERROR: No UTXO for unmined tx", tx.TxIn[i].Input.String())
 					return TX_REJECTED_NO_TXOU, nil
 				}
 
@@ -240,18 +283,6 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 	}
 
 	// Check if total output value does not exceed total input
-	for i := range tx.TxOut {
-		if tx.TxOut[i].Value > btc.MAX_MONEY {
-			rejectTx(ntx.Tx, TX_REJECTED_BAD_VALUE, nil)
-			return TX_REJECTED_BAD_VALUE, nil
-		}
-		totout += tx.TxOut[i].Value
-		if totout > btc.MAX_MONEY {
-			rejectTx(ntx.Tx, TX_REJECTED_BAD_VALUE, nil)
-			return TX_REJECTED_BAD_VALUE, nil
-		}
-	}
-
 	if totout > chk.totinp {
 		rejectTx(ntx.Tx, TX_REJECTED_OVERSPEND, nil)
 		return TX_REJECTED_OVERSPEND, nil
@@ -268,31 +299,71 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 		}
 
 		if chk.rbf_tx_list != nil && !ntx.Local {
-			var totvsize int
-			var totfees uint64
-
-			for ctx := range chk.rbf_tx_list {
-				totvsize += ctx.VSize()
-				totfees += ctx.Fee
-			}
-
-			// the fee rate must be higher than of what is being replaced
-			if totfees*uint64(tx.VSize()) >= chk.fee*uint64(totvsize) {
-				rejectTx(ntx.Tx, TX_REJECTED_RBF_LOWFEE, nil)
-				return TX_REJECTED_RBF_LOWFEE, nil
-			}
-
-			// It must also pay more in total: the fees of all the txs that it removes plus for its own relaying.
-			// Otherwise a small tx could replace a big one (or a chain of them) for a fraction of its fee.
-			if chk.fee < totfees+uint64(tx.Weight())*common.MinFeePerKB()/4000 {
-				common.CountSafe("TxRBFLowTotalFee")
-				rejectTx(ntx.Tx, TX_REJECTED_RBF_LOWFEE, nil)
+			rbf := newRbfCheck(ntx.Tx, chk)
+			if !rbf.feeOK(uint64(tx.Weight())) {
+				// like with TX_REJECTED_TOO_BIG, someone could have added the witness data to lower the fee rate
+				if !rbf.feeOK(4 * uint64(tx.NoWitSize)) {
+					rejectTx(ntx.Tx, TX_REJECTED_RBF_LOWFEE, nil)
+				} else {
+					common.CountSafe("TxRejected-RbfLowWit")
+				}
 				return TX_REJECTED_RBF_LOWFEE, nil
 			}
 		}
 	}
 
 	return 0, chk
+}
+
+// rbfCheck has what is needed to tell if a replacement pays enough.
+type rbfCheck struct {
+	fee                 uint64    // of the replacement
+	anc_fee, anc_weight uint64    // of its unconfirmed parents that the replaced txs do not depend on
+	replaced_fee        uint64    // of all the replaced txs
+	best                *MPFeeRec // the replaced txs that would get mined first
+}
+
+func newRbfCheck(tx *btc.Tx, chk *txChecked) *rbfCheck {
+	res := &rbfCheck{fee: chk.fee}
+	replaced := make([]*OneTxToSend, 0, len(chk.rbf_tx_list))
+	for ctx := range chk.rbf_tx_list {
+		replaced = append(replaced, ctx)
+		res.replaced_fee += ctx.Fee
+	}
+	res.best = getFeeChunks(replaced)[0]
+
+	if chk.frommem != nil {
+		var parents []*OneTxToSend
+		for i := range tx.TxIn {
+			if chk.frommem[i] {
+				parents = append(parents, getMempoolTx(&tx.TxIn[i].Input.Hash))
+			}
+		}
+		old := withAllParents(replaced)
+		for t2s := range withAllParents(parents) {
+			if _, ok := old[t2s]; !ok {
+				res.anc_fee += t2s.Fee
+				res.anc_weight += uint64(t2s.Weight())
+			}
+		}
+	}
+	return res
+}
+
+// feeOK returns true if a replacement with the given weight pays enough.
+func (r *rbfCheck) feeOK(weight uint64) bool {
+	// The fee rate must be higher than of the best part of what is being replaced. Comparing it with the average
+	// would let a tx from the top of the mempool be replaced with one that is not going to be mined any soon.
+	if r.fee*r.best.Weight <= r.best.Fee*weight {
+		return false
+	}
+	// ... also when taking into account the new unconfirmed parents, that must be mined before it.
+	if (r.fee+r.anc_fee)*r.best.Weight <= r.best.Fee*(weight+r.anc_weight) {
+		return false
+	}
+	// It must also pay more in total: the fees of all the txs that it removes plus for its own relaying.
+	// Otherwise a small tx could replace a big one (or a chain of them) for a fraction of its fee.
+	return r.fee >= r.replaced_fee+weight*common.MinFeePerKB()/4000
 }
 
 // isTxFinal returns false if the tx could not be mined in the next block, because of its lock-time
@@ -455,6 +526,12 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 		Firstseen: start_time, Lastseen: start_time, Tx: tx, MemInputs: chk.frommem, MemInputCnt: chk.frommemcnt,
 		SigopsCost: uint64(sigops), Final: chk.final, VerifyTime: time.Since(start_time)}
 
+	if old := TransactionsToSend[bidx]; old != nil {
+		// only possible for a tx from an undone block
+		common.CountSafe("TxUnmineCollision")
+		old.Delete(true, 0)
+	}
+
 	rec.Clean()
 	rec.Add(bidx)
 	common.CountSafe("TxAccepted")
@@ -505,10 +582,11 @@ func HandleNetTx(ntx *TxRcvd) bool {
 	} else {
 		// The tx stays pending while it is being processed, as TxMutex gets unlocked for a while
 		// and we do not want anyone to download (or submit) the same tx again during this time.
+		DeleteRejectedByIdx(bidx, false) // there may be an outdated record
 		result, t2s = processTxExt(ntx, true)
 		delete(TransactionsPending, bidx)
 		if t2s != nil {
-			txAccepted(bidx)
+			txAccepted(ntx.Tx)
 			removeExcessiveTxs()
 			orphans = takeOrphansAccepted()
 		}
@@ -532,9 +610,11 @@ func SubmitLocalTx(tx *btc.Tx, rawtx []byte) bool {
 	DeleteRejectedByIdx(bidx, false)
 	res, t2s := processTx(&TxRcvd{Tx: tx, Trusted: true, Local: true})
 	if t2s != nil {
-		txAccepted(bidx)
+		txAccepted(tx)
 		removeExcessiveTxs()
 		orphans = takeOrphansAccepted()
+	} else {
+		markRejectedLocal(bidx) // so it stays local, if it gets accepted later
 	}
 	TxMutex.Unlock()
 	notifyOrphansAccepted(orphans)

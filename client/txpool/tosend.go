@@ -139,11 +139,8 @@ func (tx *OneTxToSend) Delete(with_children bool, reason byte) {
 	if with_children {
 		// remove all the children that are spending from tx
 		for vout := range tx.TxOut {
-			uidx := btc.UIdx(tx.Hash.Hash[:], uint32(vout))
-			if so, ok := SpentOutputs[uidx]; ok {
-				if child, ok := TransactionsToSend[so]; ok {
-					child.Delete(true, reason)
-				}
+			if child, _ := spenderOf(&tx.Hash.Hash, uint32(vout)); child != nil {
+				child.Delete(true, reason)
 			}
 		}
 	}
@@ -173,7 +170,34 @@ func (tx *OneTxToSend) Delete(with_children bool, reason byte) {
 
 	if reason != 0 {
 		rejectTx(tx.Tx, reason, nil)
+		if tx.Local {
+			markRejectedLocal(tx.Hash.BIdx())
+		}
 	}
+}
+
+// getMempoolTx returns the mempool's tx with the given id, or nil if there is no such.
+// TransactionsToSend is indexed by only 64 bits of the txid, so it is possible to make two txs with the same
+// index. This is why the entire txid must be compared, whenever it comes from someone else's input.
+func getMempoolTx(txid *[32]byte) *OneTxToSend {
+	if t2s := TransactionsToSend[btc.BIdx(txid[:])]; t2s != nil && t2s.Hash.Hash == *txid {
+		return t2s
+	}
+	return nil
+}
+
+// spenderOf returns the mempool's tx that spends the given output and the index of its input that does it.
+// Returns nil if there is no such tx. Use it instead of reading SpentOutputs directly, as that one is also
+// indexed by only 64 bits, so its record may be about a different output.
+func spenderOf(txid *[32]byte, vout uint32) (*OneTxToSend, int) {
+	if bidx, ok := SpentOutputs[btc.UIdx(txid[:], vout)]; ok {
+		if t2s := TransactionsToSend[bidx]; t2s != nil {
+			if idx := t2s.IIdx(&btc.TxPrevOut{Hash: *txid, Vout: vout}); idx >= 0 {
+				return t2s, idx
+			}
+		}
+	}
+	return nil, -1
 }
 
 func removeExcessiveTxs() {
@@ -225,9 +249,13 @@ func txChecker(tx *btc.Tx) bool {
 		common.CountSafe("TxScrBoosted-T2S")
 	} else {
 		if txr, ok := TransactionsRejected[bidx]; ok {
-			// Replaced transaction also had their scripts verified OK
+			// Replaced transaction also had their scripts verified OK (except for the local ones)
 			if txr.Reason == TX_REJECTED_REPLACED {
-				common.CountSafe("TxScrBoosted-TxR")
+				if txr.Tx != nil && !txr.Local && tx.WTxID().Equal(txr.WTxID()) {
+					common.CountSafe("TxScrBoosted-TxR")
+					return true
+				}
+				common.CountSafe("TxScrMissed-Replaced")
 			} else {
 				common.CountSafePar("TxScrMissed-", txr.Reason)
 			}
@@ -269,7 +297,7 @@ func clusterBiggerThan(txs []*OneTxToSend, skip map[*OneTxToSend]bool, max int) 
 			}
 		}
 		for vout := range t2s.TxOut {
-			if so, ok := SpentOutputs[btc.UIdx(t2s.Hash.Hash[:], uint32(vout))]; ok && add(TransactionsToSend[so]) {
+			if child, _ := spenderOf(&t2s.Hash.Hash, uint32(vout)); add(child) {
 				return true
 			}
 		}
@@ -280,8 +308,7 @@ func clusterBiggerThan(txs []*OneTxToSend, skip map[*OneTxToSend]bool, max int) 
 // HasNoChildren returns true if none of the tx's outputs is spent in the mempool.
 func (tx *OneTxToSend) HasNoChildren() bool {
 	for vout := range tx.TxOut {
-		uidx := btc.UIdx(tx.Hash.Hash[:], uint32(vout))
-		if _, ok := SpentOutputs[uidx]; ok {
+		if child, _ := spenderOf(&tx.Hash.Hash, uint32(vout)); child != nil {
 			return false
 		}
 	}
@@ -292,9 +319,8 @@ func (tx *OneTxToSend) HasNoChildren() bool {
 func (tx *OneTxToSend) GetChildren() (result []*OneTxToSend) {
 	res := make(map[*OneTxToSend]bool)
 	for vout := range tx.TxOut {
-		uidx := btc.UIdx(tx.Hash.Hash[:], uint32(vout))
-		if val, ok := SpentOutputs[uidx]; ok {
-			res[TransactionsToSend[val]] = true
+		if child, _ := spenderOf(&tx.Hash.Hash, uint32(vout)); child != nil {
+			res[child] = true
 		}
 	}
 	result = make([]*OneTxToSend, len(res))

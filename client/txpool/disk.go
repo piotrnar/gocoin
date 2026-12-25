@@ -125,6 +125,18 @@ func MempoolSave(force bool) {
 	}
 
 	wr.Write(END_MARKER[:])
+
+	// The rejected txs that were loaded locally. It is after the marker, so older versions just ignore it.
+	var local []*OneTxRejected
+	for _, txr := range TransactionsRejected {
+		if txr.Local {
+			local = append(local, txr)
+		}
+	}
+	btc.WriteVlen(wr, uint64(len(local)))
+	for _, txr := range local {
+		wr.Write(txr.Id.Hash[:])
+	}
 	wr.Flush()
 	f.Close()
 }
@@ -339,12 +351,29 @@ func MempoolLoad() bool {
 		goto fatal_error
 	}
 
+	if totcnt, er = btc.ReadVLen(rd); er == nil {
+		for ; totcnt > 0; totcnt-- {
+			if _, er = io.ReadFull(rd, tmp[:32]); er != nil {
+				goto fatal_error
+			}
+			markRejectedLocal(btc.BIdx(tmp[:32]))
+		}
+	} else {
+		// File from an older version. We do not know which txs were local, and the scripts of the replaced
+		// ones are assumed to be valid (see txChecker), so better be careful with them.
+		for _, txr := range TransactionsRejected {
+			if txr.Reason == TX_REJECTED_REPLACED {
+				txr.Local = true
+			}
+		}
+	}
+
 	// recover MemInputs
 	for _, t2s := range TransactionsToSend {
 		if t2s.MemInputs != nil {
 			cnt1++
 			for i := range t2s.TxIn {
-				if _, inmem := TransactionsToSend[btc.BIdx(t2s.TxIn[i].Input.Hash[:])]; inmem {
+				if getMempoolTx(&t2s.TxIn[i].Input.Hash) != nil {
 					t2s.MemInputs[i] = true
 					t2s.MemInputCnt++
 					cnt2++

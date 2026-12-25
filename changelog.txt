@@ -1,3 +1,15 @@
+1.12.2:
+* Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now
+* Client/TXPool: invalid transactions with no outputs (or coinbase ones) are no longer accepted to the mempool, from where they could get into a mined block
+* Client/TXPool: a transaction can no longer be blocked by a peer sending us its copy with garbage added to the witness data, which made it too big or its fee rate too low
+* Client/TXPool: transactions rejected because of the state of the mempool (e.g. too big cluster, bad parent, too low fee to replace another one) get another chance after a new block, instead of being refused until they drop out from the list of rejected ones; those that were waiting for a parent to be mined are retried automatically
+* Client/TXPool: a transaction loaded locally before its parent stays local when it gets accepted later (also after a restart) - it used to be announced to the peers without asking
+* Client/TXPool: replacing transactions (RBF) now requires a higher fee rate than the best part of what is being replaced (not the average), also counting in the new unconfirmed parents - a transaction from the top of the mempool could be replaced with one that would not get mined any soon
+* Client/TXPool: sorting of connected transactions (CPFP) splits them into groups worth mining together, instead of using one average fee rate for all of them - a big low-fee transaction could spoil the position of a well paying one, or get it purged from a full mempool; sorting is also faster when most of the transactions are not connected with any other
+* Client/TXPool: fixed a transaction ending up both in the mempool and on the rejected list, if it was waiting to be processed while a block containing it was being undone
+* Client/TXPool: scripts of replaced transactions are no longer verified again when they get mined, as it was meant to be
+* Client/RPC: "getblocktemplate" selects transactions with the highest fees (before it was random); "getwork" no longer runs out of transactions after being called many times, nor includes children of transactions that were skipped, nor reads the mempool without locking it
+
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error
 * Client: fixed a crash ("CachedBlocksDel called on block that is not in CachedBlocksIdx") when a block taken from the blocks cache turned out to be invalid (or a reorg to it failed); if there was another block cached at the same height, that one was silently lost instead
