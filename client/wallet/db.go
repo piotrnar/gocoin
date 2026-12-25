@@ -85,52 +85,50 @@ func Script2Idx(pkscr []byte) (idx int, uidx OneAddrIndex) {
 	return
 }
 
-func NewUTXO(tx *utxo.UtxoRec) {
-	var uidx OneAddrIndex
-	var idx int
-	var rec *OneAllAddrBal
+// for_each_out calls cb for each output of the given record, that counts into the balances.
+func for_each_out(tx *utxo.UtxoRec, cb func(idx int, uidx OneAddrIndex, value uint64, inp OneAllAddrInp)) {
 	var nr OneAllAddrInp
-
 	copy(nr[:utxo.UtxoIdxLen], tx.TxID[:]) //RecIdx
-
-	for vout := uint32(0); vout < uint32(len(tx.Outs)); vout++ {
-		out := tx.Outs[vout]
-		if out == nil {
+	minval := common.AllBalMinVal()
+	for vout, out := range tx.Outs {
+		if out == nil || out.Value < minval {
 			continue
 		}
-		if out.Value < common.AllBalMinVal() {
-			continue
+		if idx, uidx := Script2Idx(out.PKScr); idx >= 0 {
+			binary.LittleEndian.PutUint32(nr[utxo.UtxoIdxLen:], uint32(vout))
+			cb(idx, uidx, out.Value, nr)
 		}
-		if idx, uidx = Script2Idx(out.PKScr); idx < 0 {
-			continue
-		}
-		rec = allBalances[idx][uidx]
-		if rec == nil {
-			rec = &OneAllAddrBal{}
-			allBalances[idx][uidx] = rec
-		}
-
-		binary.LittleEndian.PutUint32(nr[utxo.UtxoIdxLen:], vout)
-
-		rec.Value += out.Value
-
-		if rec.unspMap != nil {
-			rec.unspMap[nr] = struct{}{}
-			continue
-		}
-		if len(rec.unsp) >= useMapCnt-1 {
-			// Switch to using map
-			rec.unspMap = make(map[OneAllAddrInp]struct{}, 2*useMapCnt)
-			for _, v := range rec.unsp {
-				rec.unspMap[v] = struct{}{}
-			}
-			rec.unsp = nil
-			rec.unspMap[nr] = struct{}{}
-			continue
-		}
-
-		rec.unsp = append(rec.unsp, nr)
 	}
+}
+
+// add_out adds an unspent output to one of the allBalances maps.
+func add_out(themap map[OneAddrIndex]*OneAllAddrBal, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
+	rec := themap[uidx]
+	if rec == nil {
+		rec = &OneAllAddrBal{}
+		themap[uidx] = rec
+	}
+	rec.Value += value
+
+	if rec.unspMap == nil {
+		if len(rec.unsp) < useMapCnt-1 {
+			rec.unsp = append(rec.unsp, inp)
+			return
+		}
+		// Switch to using map
+		rec.unspMap = make(map[OneAllAddrInp]struct{}, 2*useMapCnt)
+		for _, v := range rec.unsp {
+			rec.unspMap[v] = struct{}{}
+		}
+		rec.unsp = nil
+	}
+	rec.unspMap[inp] = struct{}{}
+}
+
+func NewUTXO(tx *utxo.UtxoRec) {
+	for_each_out(tx, func(idx int, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
+		add_out(allBalances[idx], uidx, value, inp)
+	})
 }
 
 func all_del_utxos(tx *utxo.UtxoRec, outs []bool) {

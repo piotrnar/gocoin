@@ -5,67 +5,121 @@ import (
 	"encoding/gob"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
 var (
-	FetchingBalanceTick func() bool
-	OnOff               chan bool = make(chan bool, 1)
+	OnOff chan bool = make(chan bool, 1)
 )
 
-func InitMaps(empty bool) {
-	var szs [IDX_CNT]int
+const (
+	buildReaders  = 4    // how many goroutines read UTXO records when building the balances; more do not help
+	buildBatchLen = 1024 // how many outputs are passed between the goroutines at once
+)
 
-	if !empty {
-		LoadMapSizes()
-		szs = WalletAddrsCount[common.AllBalMinVal()]
-		// If yet unknown, just continue with zero size maps
-	}
-
-	for i := range allBalances {
-		allBalances[i] = make(map[OneAddrIndex]*OneAllAddrBal, szs[i])
-	}
-	useMapCnt = int(common.Get(&common.CFG.AllBalances.UseMapCnt))
+// addrOut is a single unspent output, to be added to one of the allBalances maps
+type addrOut struct {
+	key   OneAddrIndex
+	value uint64
+	inp   OneAllAddrInp
 }
 
-func LoadBalancesFromUtxo() {
+// LoadBalancesFromUtxo builds the balances from the UTXO db and enables the wallet.
+// It may run in the background, but UTXO db must not be changed until it returns.
+// Setting abort makes it return early, with the wallet still disabled.
+func LoadBalancesFromUtxo(abort *atomic.Bool) {
 	if common.Get(&common.WalletON) {
 		//fmt.Println("wallet.LoadBalance() ignore: ", common.GetBool(&common.WalletON))
 		return
 	}
 
-	var aborted bool
-
 	common.Set(&common.WalletProgress, 1)
+	defer common.Set(&common.WalletProgress, 0)
 	common.ApplyBalMinVal()
+	useMapCnt = int(common.Get(&common.CFG.AllBalances.UseMapCnt))
+	LoadMapSizes()
 
-	InitMaps(false)
+	themaps := build_maps(abort)
+	if abort.Load() {
+		return
+	}
 
-	for _i := range common.BlockChain.Unspent.HashMap {
-		common.BlockChain.Unspent.MapMutex[_i].RLock()
-		for _, v := range common.BlockChain.Unspent.HashMap[_i] {
-			TxNotifyAdd(utxo.NewUtxoRecStatic(*v))
-			if FetchingBalanceTick != nil && FetchingBalanceTick() {
-				aborted = true
-				break
+	accessMutex.Lock()
+	allBalances = themaps
+	accessMutex.Unlock()
+	common.BlockChain.Unspent.CB.NotifyTxAdd = TxNotifyAdd
+	common.BlockChain.Unspent.CB.NotifyTxDel = TxNotifyDel
+	common.Set(&common.WalletON, true)
+}
+
+// build_maps goes through the entire UTXO db. Several goroutines read the records,
+// while each of the maps is being filled by its own one, so the maps need no locking.
+func build_maps(abort *atomic.Bool) (themaps [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal) {
+	var readers, writers sync.WaitGroup
+	var batches [IDX_CNT]chan []addrOut
+	var next, ready atomic.Uint32
+
+	szs := WalletAddrsCount[common.AllBalMinVal()] // if yet unknown, just continue with zero size maps
+	for i := range batches {
+		batches[i] = make(chan []addrOut, 32)
+		writers.Add(1)
+		go func(i int) {
+			defer writers.Done()
+			themap := make(map[OneAddrIndex]*OneAllAddrBal, szs[i])
+			for batch := range batches[i] {
+				for j := range batch {
+					add_out(themap, batch[j].key, batch[j].value, batch[j].inp)
+				}
 			}
-		}
-		common.BlockChain.Unspent.MapMutex[_i].RUnlock()
-		if aborted {
-			break
-		}
-		common.Set(&common.WalletProgress, 1000*(uint32(_i)+1)/256)
+			themaps[i] = themap
+		}(i)
 	}
-	if aborted {
-		InitMaps(true)
-	} else {
-		common.BlockChain.Unspent.CB.NotifyTxAdd = TxNotifyAdd
-		common.BlockChain.Unspent.CB.NotifyTxDel = TxNotifyDel
-		common.Set(&common.WalletON, true)
+
+	db := common.BlockChain.Unspent
+	for r := 0; r < buildReaders; r++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			var pending [IDX_CNT][]addrOut
+			add := func(idx int, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
+				if pending[idx] == nil {
+					pending[idx] = make([]addrOut, 0, buildBatchLen)
+				}
+				pending[idx] = append(pending[idx], addrOut{key: uidx, value: value, inp: inp})
+				if len(pending[idx]) == buildBatchLen {
+					batches[idx] <- pending[idx]
+					pending[idx] = nil
+				}
+			}
+			decode := utxo.NewUtxoRecReader()
+			for !abort.Load() {
+				n := int(next.Add(1)) - 1
+				if n >= len(db.HashMap) {
+					break
+				}
+				db.MapMutex[n].RLock()
+				for _, v := range db.HashMap[n] {
+					for_each_out(decode(*v), add)
+				}
+				db.MapMutex[n].RUnlock()
+				common.Set(&common.WalletProgress, max(1, 1000*ready.Add(1)/uint32(len(db.HashMap))))
+			}
+			for i := range pending {
+				batches[i] <- pending[i]
+			}
+		}()
 	}
-	common.Set(&common.WalletProgress, 0)
+
+	readers.Wait()
+	for i := range batches {
+		close(batches[i])
+	}
+	writers.Wait()
+	return
 }
 
 func Disable() {
@@ -77,7 +131,9 @@ func Disable() {
 	common.BlockChain.Unspent.CB.NotifyTxAdd = nil
 	common.BlockChain.Unspent.CB.NotifyTxDel = nil
 	common.Set(&common.WalletON, false)
-	InitMaps(true)
+	accessMutex.Lock()
+	allBalances = [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal{}
+	accessMutex.Unlock()
 }
 
 const (

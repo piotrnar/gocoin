@@ -49,9 +49,7 @@ func loadOne(dir string, idx int) map[OneAddrIndex]*OneAllAddrBal {
 }
 
 func saveOne(t *testing.T, fn string, tm map[OneAddrIndex]*OneAllAddrBal) {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	if er := save_map(fn, tm, &wg); er != nil {
+	if er := save_map(fn, tm); er != nil {
 		t.Fatal(er)
 	}
 }

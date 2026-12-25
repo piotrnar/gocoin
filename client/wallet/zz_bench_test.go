@@ -32,7 +32,10 @@ func TestZZBench(t *testing.T) {
 		sta = time.Now()
 		for i := range allBalances {
 			wg.Add(1)
-			go save_map(dir+"/out/"+IDX2SYMB[i], allBalances[i], &wg)
+			go func(i int) {
+				defer wg.Done()
+				save_map(dir+"/out/"+IDX2SYMB[i], allBalances[i])
+			}(i)
 		}
 		wg.Wait()
 		t.Log("save", time.Since(sta))

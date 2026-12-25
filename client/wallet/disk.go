@@ -150,9 +150,7 @@ func load_map(dir string, idx int, wg *sync.WaitGroup) {
 	allBalances[idx] = themap
 }
 
-func save_map(fn string, tm map[OneAddrIndex]*OneAllAddrBal, wg *sync.WaitGroup) (er error) {
-	defer wg.Done()
-
+func save_map(fn string, tm map[OneAddrIndex]*OneAllAddrBal) (er error) {
 	f, er := os.Create(fn)
 	if er != nil {
 		return
@@ -273,7 +271,8 @@ func SaveBalances() (er error) {
 	for i := range allBalances {
 		wg.Add(1)
 		go func(i int) {
-			errs[i] = save_map(dir+IDX2SYMB[i], allBalances[i], &wg)
+			defer wg.Done()
+			errs[i] = save_map(dir+IDX2SYMB[i], allBalances[i])
 		}(i)
 	}
 	wg.Wait()

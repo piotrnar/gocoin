@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -600,45 +599,48 @@ func do_the_blocks(end *chain.BlockTreeNode) {
 }
 
 func fetch_balances_now() {
+	const info = "\rFetching all balances (Ctrl+C to skip) - "
 	var prev_progress uint32
 	var abort atomic.Bool
-	const info = "\rFetching all balances (Ctrl+C to skip) - "
-	__exit := make(chan bool)
-	var done sync.WaitGroup
-	done.Add(1)
-	go func() {
-		for {
-			select {
-			case s := <-common.KillChan:
-				fmt.Println(s)
-				abort.Store(true)
-			case <-__exit:
-				done.Done()
-				return
-			}
-		}
-	}()
-	wallet.FetchingBalanceTick = func() bool {
-		if abort.Load() {
-			return true
-		}
-		if new_progress := common.WalletProgress / 10; new_progress != prev_progress {
-			prev_progress = new_progress
-			fmt.Print(info, prev_progress, "% complete ... ")
-		}
-		return false
-	}
 	sta := time.Now()
 	fmt.Print(info)
-	wallet.LoadBalancesFromUtxo()
-	fmt.Print("\r                                                                 \r")
-	__exit <- true
-	done.Wait()
-	if !abort.Load() {
-		fmt.Println("All balances fetched in", time.Since(sta))
-		common.Set(&common.WalletON, true)
-		common.Set(&common.WalletOnIn, 0)
+	done := build_balances(&abort)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case s := <-common.KillChan:
+			fmt.Println(s)
+			abort.Store(true)
+
+		case <-tick.C:
+			if progress := common.Get(&common.WalletProgress) / 10; progress != prev_progress {
+				prev_progress = progress
+				fmt.Print(info, progress, "% complete ... ")
+			}
+
+		case <-done:
+			fmt.Print("\r                                                                 \r")
+			if common.Get(&common.WalletON) {
+				fmt.Println("All balances fetched in", time.Since(sta))
+				common.Set(&common.WalletOnIn, 0)
+			}
+			return
+		}
 	}
+}
+
+// build_balances starts building the wallet's balances in the background.
+// The returned channel gets closed when it is finished (or aborted). Do not change UTXO db before that.
+func build_balances(abort *atomic.Bool) <-chan struct{} {
+	done := make(chan struct{})
+	usif.FetchingBalances.Set()
+	go func() {
+		wallet.LoadBalancesFromUtxo(abort)
+		usif.FetchingBalances.Clr()
+		close(done)
+	}()
+	return done
 }
 
 func main() {
@@ -782,34 +784,6 @@ func main() {
 			}
 		}
 
-		wallet.FetchingBalanceTick = func() bool {
-			select {
-			case rec := <-usif.LocksChan:
-				common.CountSafe("DoMainLocks")
-				rec.In.Done()
-				rec.Out.Wait()
-
-			case newtx := <-network.NetTxs:
-				common.CountSafe("DoMainNetTx")
-				txpool.HandleNetTx(newtx)
-
-			case <-netTick:
-				common.CountSafe("DoMainNetTick")
-				if common.Last.ParseTill != nil {
-					break
-				}
-				network.NetworkTick()
-
-			case on := <-wallet.OnOff:
-				if !on {
-					return true
-				}
-
-			default:
-			}
-			return usif.Exit_now.Get()
-		}
-
 		if common.CFG.WebUI.Interface != "" {
 			go webui.ServerThread()
 		}
@@ -825,12 +799,15 @@ func main() {
 
 		retry_blocks_now := make(chan struct{}, 1)
 
+		var balances_done <-chan struct{} // not nil while the wallet's balances are being built
+		var balances_abort atomic.Bool
+
 		startup_ticks := 5 // give 5 seconds for finding out missing blocks
 		for !usif.Exit_now.Get() {
 			common.Busy()
 
 			common.CountSafe("MainThreadLoops")
-			if retryCachedBlocks {
+			if retryCachedBlocks && balances_done == nil {
 				if retryCachedBlocks = retry_cached_blocks(); retryCachedBlocks {
 					if len(retry_blocks_now) == 0 {
 						retry_blocks_now <- struct{}{}
@@ -847,6 +824,12 @@ func main() {
 
 			common.Busy()
 
+			ui_channel, rpc_blocks, net_blocks, save_timer := usif.UiChannel, rpcapi.RpcBlocks, network.NetBlocks, SaveBlockChain.C
+			if balances_done != nil {
+				// UTXO db must not change now, so leave these waiting (receiving from a nil channel blocks)
+				ui_channel, rpc_blocks, net_blocks, save_timer = nil, nil, nil, nil
+			}
+
 			select {
 			case <-common.KillChan:
 				common.Busy()
@@ -859,7 +842,7 @@ func main() {
 				rec.In.Done()
 				rec.Out.Wait()
 
-			case cmd := <-usif.UiChannel:
+			case cmd := <-ui_channel:
 				common.Busy()
 				common.CountSafe("MainUICmd")
 				cmd.Handler(cmd.Param)
@@ -921,11 +904,11 @@ func main() {
 					startup_ticks = 5 // snooze by 5 seconds each time we're in here
 				}
 
-			case rpcbl := <-rpcapi.RpcBlocks:
+			case rpcbl := <-rpc_blocks:
 				common.Busy()
 				HandleRpcBlock(rpcbl)
 
-			case newbl := <-network.NetBlocks:
+			case newbl := <-net_blocks:
 				common.Busy()
 				HandleNetBlock(newbl)
 
@@ -934,7 +917,7 @@ func main() {
 				common.CountSafe("MainNetTx")
 				txpool.HandleNetTx(newtx)
 
-			case <-SaveBlockChain.C:
+			case <-save_timer:
 				common.Busy()
 				common.CountSafe("SaveBlockChain")
 				if common.BlockChain.Idle() {
@@ -948,11 +931,15 @@ func main() {
 
 			case on := <-wallet.OnOff:
 				common.Busy()
-				if on {
+				if balances_done != nil {
+					if !on {
+						balances_abort.Store(true)
+						common.Set(&common.WalletOnIn, 0)
+					}
+				} else if on {
 					if common.BlockChainSynchronized.Load() {
-						usif.FetchingBalances.Set()
-						wallet.LoadBalancesFromUtxo()
-						usif.FetchingBalances.Clr()
+						balances_abort.Store(false)
+						balances_done = build_balances(&balances_abort)
 					} else {
 						fmt.Println("Cannot enable wallet functionality with blockchain sync in progress")
 					}
@@ -961,12 +948,25 @@ func main() {
 					common.Set(&common.WalletOnIn, 0)
 				}
 
+			case <-balances_done:
+				common.Busy()
+				balances_done = nil
+				if balances_abort.Load() {
+					wallet.Disable() // in case it had finished before noticing the abort
+				}
+
 			case <-retry_blocks_now: // quickly continue to submit next cached block
 			}
 		}
 
+		if balances_done != nil {
+			balances_abort.Store(true)
+			<-balances_done
+		}
 		common.BlockChain.Unspent.HurryUp()
-		wallet.UpdateMapSizes()
+		if common.Get(&common.WalletON) {
+			wallet.UpdateMapSizes()
+		}
 		fmt.Println("Shutting down PID", os.Getpid())
 		network.NetCloseAll()
 	}

@@ -148,6 +148,35 @@ func NewUtxoRecStatic(dat []byte) *UtxoRec {
 	return &sta_rec
 }
 
+// NewUtxoRecReader returns a function that works like NewUtxoRecStatic, but has its own buffers,
+// so each goroutine can use a separate one.
+func NewUtxoRecReader() func(dat []byte) *UtxoRec {
+	var rec UtxoRec
+	outs := make([]*UtxoTxOut, MAX_OUTS_SEEN)
+	pool := make([]UtxoTxOut, MAX_OUTS_SEEN)
+	var idx int
+	cbs := NewUtxoOutAllocCbs{
+		OutsList: func(cnt int) []*UtxoTxOut {
+			if len(outs) < cnt {
+				outs = make([]*UtxoTxOut, cnt)
+				pool = make([]UtxoTxOut, cnt)
+			}
+			idx = 0
+			clear(outs[:cnt])
+			return outs[:cnt]
+		},
+		OneOut: func() (res *UtxoTxOut) {
+			res = &pool[idx]
+			idx++
+			return
+		},
+	}
+	return func(dat []byte) *UtxoRec {
+		NewUtxoRecOwn(dat, &rec, &cbs)
+		return &rec
+	}
+}
+
 func NewUtxoRec(dat []byte) *UtxoRec {
 	var rec UtxoRec
 	NewUtxoRecOwn(dat, &rec, nil)
