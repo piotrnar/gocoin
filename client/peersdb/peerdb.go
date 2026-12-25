@@ -28,11 +28,20 @@ const (
 	ExpireBannedPeerAfter = (7 * 24 * time.Hour)
 	MaxPeersDeviation     = 2500
 	ExpirePeersPeriod     = (5 * time.Minute)
+
+	MaxNeverAliveFails = 3                // forget a peer never seen alive, after that many failed attempts
+	MaxAliveFails      = 3                // forget a peer not seen for ExpireAlivePeerAfter, after that many failed attempts
+	RetryPeerAfter     = 10 * time.Minute // do not try the same peer again sooner than that...
+	RetryPeerAfterMax  = 24 * time.Hour   // ... doubling the time with each failure, up to this value
+	RetryPeerAnyway    = time.Minute      // use this delay, if there is no other peer to try
+
+	untriedCountPeriod = 15 * time.Second
 )
 
 var (
-	MinPeersInDB = int(2500)
-	MaxPeersInDB = int(70000)
+	MinUntriedPeers = int(1000) // we want to have at least that many not banned peers, that we have not connected to yet
+	MinAlivePeers   = int(300)  // do not expire peers seen alive (unless they keep failing), if we have less than that
+	MaxPeersInDB    = int(70000)
 )
 
 /*
@@ -49,7 +58,8 @@ Serialized peer record (all values are LSB unless specified otherwise):
     bit(0) - Indicates BanReadon present (byte_len followed by the string)
     bit(1) - Indicates CameFromIP present (for IP4: len byte 4 followed by 4 bytes of IP)
     bit(2) - Agent string from the Version message
-	bits(2-7) - reserved
+    bit(3) - Last attempt: 1 byte with number of failures in a row, 4 bytes with unix timestamp of the last attempt
+	bits(4-7) - reserved
 
   Extra fields are always present int the order defined by the flags (from bit 0 to 7).
   Each extra field is one byte of length followed by the length bytes of data.
@@ -64,6 +74,10 @@ var (
 	ConnectOnly string
 	Services    uint64 = 1
 
+	// cached result of counting the untried peers (protected by peerdb_mutex)
+	untriedCount   int
+	untriedCountAt time.Time
+
 	crctab = crc64.MakeTable(crc64.ISO)
 )
 
@@ -74,7 +88,9 @@ type PeerAddr struct {
 	btc.NetAddr
 	key_val   uint64
 	lastSaved int64  // update the record only once per minute
-	Time      uint32 // When seen last time
+	Time      uint32 // When seen last time (by us if SeenAlive, otherwise by the network)
+	LastTry   uint32 // When our last connection (or an attempt to connect) ended, or zero if never
+	FailCount byte   // How many times in a row it has failed
 	Banned    uint32 // time when this address baned or zero if never
 	SeenAlive bool
 	key_set   bool // cached to avid key crc64 re-calculations
@@ -146,6 +162,11 @@ func NewPeer(v []byte) (p *PeerAddr) {
 							p.CameFromIP = dat
 						case 2:
 							p.NodeAgent = string(dat)
+						case 3:
+							if len(dat) >= 5 {
+								p.FailCount = dat[0]
+								p.LastTry = binary.LittleEndian.Uint32(dat[1:5])
+							}
 						}
 					}
 					extra_fields >>= 1
@@ -169,6 +190,9 @@ func (p *PeerAddr) Bytes() (res []byte) {
 	}
 	if p.NodeAgent != "" {
 		x_flags |= 0x04
+	}
+	if p.LastTry != 0 {
+		x_flags |= 0x08
 	}
 	b := new(bytes.Buffer)
 	binary.Write(b, binary.LittleEndian, p.Time)
@@ -194,6 +218,12 @@ func (p *PeerAddr) Bytes() (res []byte) {
 	}
 	if (x_flags & 0x04) != 0 {
 		write_extra_field(b, []byte(p.NodeAgent))
+	}
+	if (x_flags & 0x08) != 0 {
+		var dat [5]byte
+		dat[0] = p.FailCount
+		binary.LittleEndian.PutUint32(dat[1:5], p.LastTry)
+		write_extra_field(b, dat[:])
 	}
 	res = b.Bytes()
 	return
@@ -266,7 +296,6 @@ func NewIncommingConnection(ipstr string, force_default_port bool) (p *PeerAddr,
 		e = errors.New(p.Ip() + " is banned")
 		// If the peer is banned but still trying to connect, update the time so it won't be expiring
 		now := time.Now().Unix()
-		p.Time = uint32(now)
 		if now-int64(p.Time) >= 60 { // do not update more often than once per minute
 			p.Time = uint32(now)
 			p.Save()
@@ -293,81 +322,132 @@ func DeleteFromIP(ip []byte) int {
 	return len(ks)
 }
 
+// ExpirePeers removes the peers that are not worth keeping anymore.
 func ExpirePeers() {
 	peerdb_mutex.Lock()
 	defer peerdb_mutex.Unlock()
-	if PeerDB.Count() > 11*MinPeersInDB/10 { // we run this procedure if there is 10% more peers than MinPeersInDB
-		common.CountSafe("PeersExpireNeeded")
-		now := time.Now()
-		expire_dead_before_time := uint32(now.Add(-ExpireDeadPeerAfter).Unix())
-		expire_alive_before_time := uint32(now.Add(-ExpireAlivePeerAfter).Unix())
-		expire_banned_before_time := uint32(now.Add(-ExpireBannedPeerAfter).Unix())
-		recs := make(ManyPeers, 0, PeerDB.Count())
-		var c_dead1, c_dead2, c_seen_alive, c_banned, c_invalid int
-		PeerDB.Browse(func(k qdb.KeyType, v []byte) uint32 {
-			recs = append(recs, NewPeer(v))
-			return 0
-		})
-		if cap(recs) != len(recs) {
-			fmt.Println("ERROR: PeersDB shrunk since we checked its size. Please report!", cap(recs), len(recs))
-		}
-		sort.Sort(recs)
-		for i := len(recs) - 1; i >= 0; i-- {
-			var delit bool
-			rec := recs[i]
-			if !rec.SeenAlive {
-				if PeerDB.Count() > MaxPeersInDB-MaxPeersDeviation {
-					// if DB is full, we delete all the oldest never-alive records
-					delit = true
-					c_dead1++
-				} else {
-					// otherwise we only delete those older than 24 hours (ExpireDeadPeerAfter)
-					if rec.Time < expire_dead_before_time {
-						delit = true
-						c_dead2++
-					} else {
-						break
-					}
-				}
-			} else if rec.Time < expire_alive_before_time {
-				if rec.Banned == 0 {
-					delit = true
-					c_seen_alive++
-				} else if rec.Banned < expire_banned_before_time {
-					delit = true
-					c_banned++
-				}
+
+	now := time.Now()
+	expire_dead_before_time := uint32(now.Add(-ExpireDeadPeerAfter).Unix())
+	expire_alive_before_time := uint32(now.Add(-ExpireAlivePeerAfter).Unix())
+	expire_banned_before_time := uint32(now.Add(-ExpireBannedPeerAfter).Unix())
+
+	var untried, alive ManyPeers
+	var todel []qdb.KeyType
+	var c_dead1, c_dead2, c_seen_alive, c_banned int
+
+	PeerDB.Browse(func(k qdb.KeyType, v []byte) uint32 {
+		rec := NewPeer(v)
+		if rec.Banned != 0 {
+			// Time gets updated when a banned peer keeps connecting to us
+			if rec.Time < expire_alive_before_time && rec.Banned < expire_banned_before_time {
+				todel = append(todel, k)
+				c_banned++
 			}
-			if delit {
-				PeerDB.Del(qdb.KeyType(rec.UniqID()))
-				if PeerDB.Count() <= MinPeersInDB {
-					break
-				}
-			}
+		} else if rec.SeenAlive {
+			alive = append(alive, rec)
+		} else {
+			untried = append(untried, rec)
 		}
-		common.CounterMutex.Lock()
-		if c_dead1 > 0 {
-			common.CountAdd("PeersExpiredDead1", uint64(c_dead1))
+		return 0
+	})
+
+	sortUntried(untried)
+	untried_left := len(untried)
+	for i := len(untried) - 1; i >= 0; i-- { // start from the worst ones
+		rec := untried[i]
+		if PeerDB.Count()-len(todel) > MaxPeersInDB-MaxPeersDeviation {
+			c_dead1++ // if DB is full, delete them no matter how old they are
+		} else if untried_left <= MinUntriedPeers {
+			break
+		} else if rec.Time < expire_dead_before_time {
+			c_dead2++
+		} else {
+			continue
 		}
-		if c_dead2 > 0 {
-			common.CountAdd("PeersExpiredDead2", uint64(c_dead2))
-		}
-		if c_seen_alive > 0 {
-			common.CountAdd("PeersExpiredAlive", uint64(c_seen_alive))
-		}
-		if c_banned > 0 {
-			common.CountAdd("PeersExpiredBanned", uint64(c_banned))
-		}
-		if c_invalid > 0 {
-			common.CountAdd("PeersExpiredBadIP", uint64(c_invalid))
-		}
-		common.CounterMutex.Unlock()
-		PeerDB.Defrag(false)
-	} else {
-		common.CountSafe("PeersExpireNone")
+		todel = append(todel, qdb.KeyType(rec.UniqID()))
+		untried_left--
 	}
+
+	sort.Sort(alive)
+	alive_left := len(alive)
+	for i := len(alive) - 1; i >= 0; i-- { // start from the oldest ones
+		rec := alive[i]
+		if rec.Time >= expire_alive_before_time {
+			break
+		}
+		// If we have been offline for days, all of them are old, so do not remove
+		// the last ones before checking that they really do not respond.
+		if alive_left > MinAlivePeers || rec.FailCount >= MaxAliveFails {
+			todel = append(todel, qdb.KeyType(rec.UniqID()))
+			alive_left--
+			c_seen_alive++
+		}
+	}
+
+	if len(todel) == 0 {
+		common.CountSafe("PeersExpireNone")
+		return
+	}
+	for _, k := range todel {
+		PeerDB.Del(k)
+	}
+	untriedCountAt = time.Time{}
+
+	common.CounterMutex.Lock()
+	common.CountAdd("PeersExpireNeeded", 1)
+	if c_dead1 > 0 {
+		common.CountAdd("PeersExpiredDead1", uint64(c_dead1))
+	}
+	if c_dead2 > 0 {
+		common.CountAdd("PeersExpiredDead2", uint64(c_dead2))
+	}
+	if c_seen_alive > 0 {
+		common.CountAdd("PeersExpiredAlive", uint64(c_seen_alive))
+	}
+	if c_banned > 0 {
+		common.CountAdd("PeersExpiredBanned", uint64(c_banned))
+	}
+	common.CounterMutex.Unlock()
+	PeerDB.Defrag(false)
 }
 
+// NeedMorePeers returns true if there are not enough peers in the DB, that we could still try.
+// Peers that are banned or that we already know, do not count.
+func NeedMorePeers() bool {
+	peerdb_mutex.Lock()
+	defer peerdb_mutex.Unlock()
+	if untriedCountAt.IsZero() || time.Since(untriedCountAt) >= untriedCountPeriod {
+		untriedCount = 0
+		PeerDB.Browse(func(k qdb.KeyType, v []byte) uint32 {
+			if p := NewPeer(v); p.Banned == 0 && !p.SeenAlive {
+				untriedCount++
+			}
+			return 0
+		})
+		untriedCountAt = time.Now()
+	}
+	return untriedCount < MinUntriedPeers
+}
+
+// removeNonIPv4 deletes IPv6 records, which were being added by versions 1.12.0 and 1.12.1.
+func removeNonIPv4() int {
+	var ks []qdb.KeyType
+	peerdb_mutex.Lock()
+	PeerDB.Browse(func(k qdb.KeyType, v []byte) uint32 {
+		if p := NewPeer(v); !IsV4Mapped(p.Ip6[:]) {
+			ks = append(ks, k)
+		}
+		return 0
+	})
+	for _, k := range ks {
+		PeerDB.Del(k)
+	}
+	peerdb_mutex.Unlock()
+	return len(ks)
+}
+
+// IsV4Mapped returns true for an IPv4 address (the only type we support).
 func IsV4Mapped(ip6 []byte) bool {
 	// bytes 0-7 must be zero
 	if binary.BigEndian.Uint64(ip6[0:8]) != 0 {
@@ -401,22 +481,51 @@ func (p *PeerAddr) Ban(reason string) {
 func (p *PeerAddr) Alive() {
 	now := time.Now().Unix()
 	p.Time = uint32(now)
-	if !p.SeenAlive || now-p.lastSaved >= 60 {
+	if !p.SeenAlive || p.FailCount != 0 || now-p.lastSaved >= 60 {
 		p.SeenAlive = true
+		p.FailCount = 0
 		p.Save()
 	}
 }
 
-func (p *PeerAddr) Dead() {
-	peerdb_mutex.Lock()
-	if !p.SeenAlive && p.Banned == 0 && PeerDB.Count() > MinPeersInDB {
-		PeerDB.Del(qdb.KeyType(p.UniqID()))
-		peerdb_mutex.Unlock()
-		return
-	}
-	peerdb_mutex.Unlock()
-	p.Time = uint32(time.Now().Unix() - 5*60) // make it last alive 5 minutes ago
+// Disconnected should be called when a connection to the peer ended without an error.
+func (p *PeerAddr) Disconnected() {
+	p.LastTry = uint32(time.Now().Unix())
 	p.Save()
+}
+
+// Dead should be called when connecting to the peer failed, or the connection broke.
+// Set network_ok to false if it might have been because of our own network being down.
+// It does not touch p.Time, so the peer does not look like recently seen.
+func (p *PeerAddr) Dead(network_ok bool) {
+	p.LastTry = uint32(time.Now().Unix())
+	if network_ok && p.Banned == 0 {
+		if p.FailCount < 255 {
+			p.FailCount++
+		}
+		if !p.SeenAlive && p.FailCount >= MaxNeverAliveFails {
+			peerdb_mutex.Lock()
+			PeerDB.Del(qdb.KeyType(p.UniqID()))
+			peerdb_mutex.Unlock()
+			common.CountSafe("PeersFailedDel")
+			return
+		}
+	}
+	p.Save()
+}
+
+// retryDelay returns how long to wait after the last attempt, before trying this peer again.
+func (p *PeerAddr) retryDelay() time.Duration {
+	if p.FailCount >= 8 { // 10 minutes * 2^8 is over 24 hours
+		return RetryPeerAfterMax
+	}
+	return min(RetryPeerAfter<<p.FailCount, RetryPeerAfterMax)
+}
+
+// triedWithin returns true if the last attempt was made less than d ago.
+func (p *PeerAddr) triedWithin(d time.Duration, now int64) bool {
+	since := now - int64(p.LastTry)
+	return p.LastTry != 0 && since >= 0 && since < int64(d/time.Second) // negative if the clock was changed
 }
 
 func (p *PeerAddr) Ip() string {
@@ -461,6 +570,10 @@ func (p *PeerAddr) String() (s string) {
 			s += " (" + p.BanReason + ")"
 		}
 		s += " " + secs_to_str(int(now)-int(p.Banned))
+	}
+
+	if p.FailCount != 0 {
+		s += fmt.Sprintf("  FAIL:%d", p.FailCount)
 	}
 
 	if p.NodeAgent != "" {
@@ -523,6 +636,76 @@ func GetRecentPeers(limit uint, sort_result bool, ignorePeer func(*PeerAddr) boo
 	return
 }
 
+// sortUntried sorts by the number of failures first and then by the most recently seen.
+func sortUntried(mp ManyPeers) {
+	sort.Slice(mp, func(i, j int) bool {
+		if mp[i].FailCount != mp[j].FailCount {
+			return mp[i].FailCount < mp[j].FailCount
+		}
+		return mp[i].Time > mp[j].Time
+	})
+}
+
+// GetPeersToTry returns (up to limit of each) peers that we could connect to now, the best ones first:
+// alive - those we have connected to before, untried - those we have not.
+// Peers that have been tried recently are only returned if there are no others.
+func GetPeersToTry(limit int, services uint64, ignorePeer func(*PeerAddr) bool) (alive, untried ManyPeers) {
+	if proxyPeer != nil {
+		if !ignorePeer(proxyPeer) {
+			alive = ManyPeers{proxyPeer}
+		}
+		return
+	}
+	var waiting ManyPeers
+	now := time.Now().Unix()
+	peerdb_mutex.Lock()
+	PeerDB.Browse(func(k qdb.KeyType, v []byte) uint32 {
+		p := NewPeer(v)
+		if p.Banned != 0 || (p.Services&services) != services || ignorePeer(p) {
+			return 0
+		}
+		if p.triedWithin(p.retryDelay(), now) {
+			if !p.triedWithin(RetryPeerAnyway, now) {
+				waiting = append(waiting, p)
+			}
+		} else if p.SeenAlive {
+			alive = append(alive, p)
+		} else {
+			untried = append(untried, p)
+		}
+		return 0
+	})
+	peerdb_mutex.Unlock()
+
+	if len(alive) == 0 && len(untried) == 0 {
+		sort.Slice(waiting, func(i, j int) bool {
+			return waiting[i].LastTry < waiting[j].LastTry
+		})
+		alive = waiting
+	} else {
+		sort.Sort(alive)
+		sortUntried(untried)
+	}
+	alive = alive[:min(limit, len(alive))]
+	untried = untried[:min(limit, len(untried))]
+	return
+}
+
+// Reload returns the current record of the peer, or nil if it is banned or no longer in the DB.
+func (p *PeerAddr) Reload() *PeerAddr {
+	if p == proxyPeer {
+		return p
+	}
+	peerdb_mutex.Lock()
+	defer peerdb_mutex.Unlock()
+	if v := PeerDB.Get(qdb.KeyType(p.UniqID())); v != nil {
+		if p = NewPeer(v); p.Banned == 0 {
+			return p
+		}
+	}
+	return nil
+}
+
 func initSeeds(seeds []string, port uint16) {
 	for i := range seeds {
 		ad, er := net.LookupHost(seeds[i])
@@ -539,9 +722,10 @@ func initSeeds(seeds []string, port uint16) {
 					copy(p.Ip4[:], ip)
 					p.Port = port
 					if dbp := PeerDB.Get(qdb.KeyType(p.UniqID())); dbp != nil {
-						_p := NewPeer(dbp)
-						_p.Time = p.Time
-						_p.Save() // if we already had it, only update the time field
+						if _p := NewPeer(dbp); !_p.SeenAlive {
+							_p.Time = p.Time
+							_p.Save() // if we already had it, only update the time field
+						}
 					} else {
 						p.Save()
 					}
@@ -558,8 +742,13 @@ func InitPeers(dir string) {
 	PeerDB, _ = qdb.NewDB(dir+"peers3", true)
 
 	if common.Testnet {
-		MinPeersInDB /= 2
+		MinUntriedPeers /= 2
+		MinAlivePeers /= 2
 		MaxPeersInDB /= 2
+	}
+
+	if cnt := removeNonIPv4(); cnt > 0 {
+		fmt.Println("Removed", cnt, "IPv6 records from the peers database")
 	}
 
 	if ConnectOnly != "" {
@@ -585,7 +774,7 @@ func InitPeers(dir string) {
 		proxyPeer.Port = uint16(oa.Port)
 		fmt.Printf("Connect to bitcoin network via %d.%d.%d.%d:%d\n",
 			proxyPeer.Ip4[0], proxyPeer.Ip4[1], proxyPeer.Ip4[2], proxyPeer.Ip4[3], proxyPeer.Port)
-	} else if PeerDB.Count() < MinPeersInDB {
+	} else if NeedMorePeers() {
 		go func() {
 			switch common.DefaultTcpPort {
 			case 8333: // mainnet

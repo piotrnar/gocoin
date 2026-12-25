@@ -621,6 +621,7 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 		if n > 0 {
 			c.X.BytesReceived += uint64(n)
 			c.X.LastDataGot = time.Now()
+			lastNetData.Store(c.X.LastDataGot.Unix())
 			c.recv.hdr_len += uint(n)
 		}
 		if e != nil {

@@ -136,7 +136,7 @@ func (c *OneConnection) SendOwnAddr() {
 // ParseAddr parses the network's "addr" message.
 func (c *OneConnection) ParseAddr(pl []byte) {
 	var c_ip6, c_ip_invalid, c_future, c_old, c_new_rejected, c_new_taken, c_stale, c_no_segwit uint64
-	have_enough := peersdb.PeerDB.Count() > peersdb.MinPeersInDB
+	have_enough := !peersdb.NeedMorePeers()
 	b := bytes.NewBuffer(pl)
 	cnt, _ := btc.ReadVLen(b)
 	for i := 0; i < int(cnt); i++ {
@@ -148,7 +148,7 @@ func (c *OneConnection) ParseAddr(pl []byte) {
 			break
 		}
 		a := peersdb.NewPeer(buf[:])
-		if peersdb.IsV4Mapped(a.Ip6[:]) {
+		if !peersdb.IsV4Mapped(a.Ip6[:]) {
 			c_ip6++
 		} else if (a.Services & btc.SERVICE_SEGWIT) == 0 {
 			c_no_segwit++

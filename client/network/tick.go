@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
@@ -35,11 +36,60 @@ var (
 
 	GetMPInProgressConnID sys.SyncInt
 
-	// cached list of the peers that we have not tried yet (only used by NetworkTick)
-	neverTriedPeers       peersdb.ManyPeers
-	neverTriedPeersMask   uint64
-	neverTriedPeersExpire time.Time
+	// unix time of when we last received anything from any peer
+	lastNetData atomic.Int64
+
+	// cached lists of the peers to connect to (only used by NetworkTick)
+	alivePeers       peersdb.ManyPeers
+	untriedPeers     peersdb.ManyPeers
+	peersToTryMask   uint64
+	peersToTryExpire time.Time
 )
+
+const (
+	peersToTryPeriod = 15 * time.Second
+	networkOkPeriod  = 30 * time.Second // if we got no data for that long, it may be our network that is down
+)
+
+// networkOk returns true if we have recently been receiving data from any peer.
+func networkOk() bool {
+	return time.Now().Unix()-lastNetData.Load() < int64(networkOkPeriod/time.Second)
+}
+
+// useUntriedPeer decides whether the next connection should be made to a peer we have not
+// connected to before. First we fill half of the slots with the peers that we know,
+// to get connected quickly, and then we give the new ones 20% of chance.
+func useUntriedPeer(alive, untried int, conn_cnt, max_cnt uint32) bool {
+	if alive == 0 || untried == 0 {
+		return alive == 0
+	}
+	return conn_cnt >= max_cnt/2 && rand.Int31n(5) == 0
+}
+
+// choosePeerToConnect returns nil if there is nobody to connect to.
+func choosePeerToConnect(now time.Time, services uint64, conn_cnt, max_cnt uint32) *peersdb.PeerAddr {
+	// This one goes through the entire DB and sorts the result, so do not do it with each tick.
+	if len(alivePeers)+len(untriedPeers) == 0 || services != peersToTryMask || now.After(peersToTryExpire) {
+		alivePeers, untriedPeers = peersdb.GetPeersToTry(128, services, ConnectionActive)
+		peersToTryMask = services
+		peersToTryExpire = now.Add(peersToTryPeriod)
+	}
+	for len(alivePeers)+len(untriedPeers) > 0 {
+		list := &alivePeers
+		if useUntriedPeer(len(alivePeers), len(untriedPeers), conn_cnt, max_cnt) {
+			list = &untriedPeers
+		}
+		// take a random one from the best 32, so we do not always end up with the same peers
+		idx := rand.Intn(min(32, len(*list)))
+		ad := (*list)[idx]
+		*list = append((*list)[:idx], (*list)[idx+1:]...)
+		// it may have changed since we made the list
+		if ad = ad.Reload(); ad != nil && !ConnectionActive(ad) {
+			return ad
+		}
+	}
+	return nil
+}
 
 // call with unlocked c.Mutex
 func (c *OneConnection) ExpireHeadersAndGetData(now *time.Time, curr_ping_cnt uint64) {
@@ -202,7 +252,7 @@ func (c *OneConnection) Tick(now time.Time) {
 		}
 
 		// Ask node for new addresses...?
-		if !c.X.OurGetAddrDone && peersdb.PeerDB.Count() < peersdb.MinPeersInDB {
+		if !c.X.OurGetAddrDone && peersdb.NeedMorePeers() {
 			common.CountSafe("AddrsWanted")
 			c.SendRawMsg("getaddr", nil, false)
 			c.X.OurGetAddrDone = true
@@ -306,9 +356,9 @@ func DoNetwork(ad *peersdb.PeerAddr) {
 		dead := conn.dead
 		conn.Mutex.Unlock()
 		if dead {
-			ad.Dead()
+			ad.Dead(networkOk())
 		} else {
-			ad.Save()
+			ad.Disconnected()
 		}
 	}()
 }
@@ -668,38 +718,12 @@ func NetworkTick() {
 	}
 	Mutex_net.Unlock()
 
-	if conn_cnt < common.Get(&common.CFG.Net.MaxOutCons) {
-		// First we will choose up to 128 peers that we have seen alive - do not sort them
+	if max_cnt := common.Get(&common.CFG.Net.MaxOutCons); conn_cnt < max_cnt {
 		required_mask := uint64(btc.SERVICE_SEGWIT)
 		if doingChainSync() {
 			required_mask |= btc.SERVICE_NETWORK // for IBD, only take nodes that serve all blocks
 		}
-		adrs := peersdb.GetRecentPeers(128, false, func(ad *peersdb.PeerAddr) bool {
-			return ad.Banned != 0 || !ad.SeenAlive || (ad.Services&required_mask) != required_mask || ConnectionActive(ad)
-		})
-		// now fetch another 32 never tried peers (this time sorted)
-		new_cnt := int(32)
-		if len(adrs) > new_cnt {
-			new_cnt = len(adrs)
-		}
-		// This one goes through the entire DB and sorts the result, so do not do it with each tick.
-		if now.After(neverTriedPeersExpire) || required_mask != neverTriedPeersMask {
-			neverTriedPeers = peersdb.GetRecentPeers(128, true, func(ad *peersdb.PeerAddr) bool {
-				return ad.Banned != 0 || ad.SeenAlive || (ad.Services&required_mask) != required_mask // ignore those that have been seen alive
-			})
-			neverTriedPeersMask = required_mask
-			neverTriedPeersExpire = now.Add(15 * time.Second)
-		}
-		adrs2 := neverTriedPeers
-		if len(adrs2) > new_cnt {
-			adrs2 = adrs2[:new_cnt]
-		}
-		adrs = append(adrs, adrs2...)
-		// Now we should have 128 peers known to be alive and 32 never tried ones
-		// ... giving us 20% chance of selecting a never tried one.
-		if len(adrs) != 0 {
-			ad := adrs[rand.Int31n(int32(len(adrs)))]
-			//fmt.Print("chosen ", ad.String(), "\n> ")
+		if ad := choosePeerToConnect(now, required_mask, conn_cnt, max_cnt); ad != nil {
 			DoNetwork(ad)
 		}
 	}
