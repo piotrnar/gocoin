@@ -36,7 +36,11 @@ func (tx *OneTxToSend) mined() {
 				common.CountSafe("TxMinedMeminTx")
 				rec.memInputsSet(nil)
 			}
-			SortListDirty = true // will need to resort after
+			if curBatch == nil {
+				SortListDirty = true // will need to resort after
+			} else if rec.MemInputCnt == 0 {
+				curBatch.resort = append(curBatch.resort, rec)
+			}
 		}
 	}
 }
@@ -156,11 +160,20 @@ func BlockMined(bl *btc.Block) {
 		TxMutex.Unlock()
 		return
 	}
-	FeePackagesDirty = true
+	in_use, was_disabled := sortingInUse(), SortingDisabled
+	if !in_use {
+		FeePackagesDirty = true
+	}
 	if len(TransactionsToSend) == 0 && len(TransactionsRejected) == 0 && len(TransactionsPending) == 0 &&
 		len(SpentOutputs) == 0 && len(RejectedSpentOutputs) == 0 && len(WaitingForInputs) == 0 {
 		TxMutex.Unlock()
 		return // nothing to do, which is always the case during the chain sync
+	}
+	if in_use {
+		// Keep the sorting and packaging up to date, as it is much faster than making them from scratch later
+		common.CountSafe("TxMinedBatch")
+		SortingDisabled = false
+		startBatch()
 	}
 	for i := len(bl.Txs) - 1; i > 0; i-- { // we go in reversed order to remove children before parents
 		tx := bl.Txs[i]
@@ -169,11 +182,15 @@ func BlockMined(bl *btc.Block) {
 			wtxMined.add(tx.WTxID())
 		}
 	}
+	if in_use {
+		finishBatch()
+	}
 	// now check if any mempool txs are waiting for inputs which were just mined
 	for _, tx := range bl.Txs[1:] {
 		txAccepted(tx)
 	}
 	orphans := takeOrphansDone()
+	SortingDisabled = was_disabled
 	TxMutex.Unlock()
 	notifyOrphansDone(orphans)
 }

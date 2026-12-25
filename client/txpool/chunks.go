@@ -1,7 +1,9 @@
 package txpool
 
 import (
+	"bytes"
 	"math/bits"
+	"slices"
 )
 
 // withAllParents returns the given txs along with all their unconfirmed parents (and their parents...).
@@ -37,6 +39,18 @@ func withAllParents(txs []*OneTxToSend) (res map[*OneTxToSend]struct{}) {
 func getFeeChunks(txs []*OneTxToSend) (chunks []*MPFeeRec) {
 	n := len(txs)
 	words := (n + 63) / 64
+
+	// The result depends on the order of the txs, so make sure that the same txs always give the same one
+	txs = slices.Clone(txs)
+	slices.SortFunc(txs, func(a, b *OneTxToSend) int {
+		if isFirstTxBetter(a, b) {
+			return -1
+		}
+		if isFirstTxBetter(b, a) {
+			return 1
+		}
+		return bytes.Compare(a.Hash.Hash[:], b.Hash.Hash[:])
+	})
 
 	// Put parents before their children and make bitmaps of all the parents for each tx (including itself)
 	sorted := make([]*OneTxToSend, 0, n)

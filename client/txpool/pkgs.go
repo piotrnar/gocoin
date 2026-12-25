@@ -307,19 +307,7 @@ func buildListAndPackages() {
 	common.CountSafe("TxPkgsNeedThem")
 	emptyFeePackages()
 	for t2s := BestT2S; t2s != nil; t2s = t2s.worse {
-		if t2s.MemInputCnt > 0 || t2s.HasNoChildren() {
-			continue
-		}
-
-		if pandch := t2s.GetItWithAllChildren(); len(pandch) > 1 {
-			pkg := &OneTxsPackage{Txs: pandch}
-			for _, t := range pandch {
-				pkg.Weight += t.Weight()
-				pkg.Fee += t.Fee
-				t.inPackagesSet(append(t.inPackages, pkg))
-			}
-			FeePackages = append(FeePackages, pkg)
-		}
+		t2s.makeOwnPackage()
 	}
 	feePackagesReSort = true
 	FeePackagesDirty = false

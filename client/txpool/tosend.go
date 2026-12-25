@@ -157,10 +157,14 @@ func (tx *OneTxToSend) Delete(with_children bool, reason byte) {
 	wtxForget(tx.Tx)
 
 	if !FeePackagesDirty && len(tx.inPackages) != 0 {
-		sta := time.Now()
-		tx.delFromPackages() // remove it from FeePackages
-		RepackagingSinceLastRedoTime += time.Since(sta)
-		RepackagingSinceLastRedoCount++
+		if curBatch != nil {
+			curBatch.takeApart(tx)
+		} else {
+			sta := time.Now()
+			tx.delFromPackages() // remove it from FeePackages
+			RepackagingSinceLastRedoTime += time.Since(sta)
+			RepackagingSinceLastRedoCount++
+		}
 		tx.inPackagesSet(nil) // this one will update tx.Footprint
 	}
 
@@ -202,6 +206,19 @@ func spenderOf(txid *[32]byte, vout uint32) (*OneTxToSend, int) {
 	return nil, -1
 }
 
+// purgeWorstTxs removes txs from the end of the sorted list, until the mempool is not bigger than maxsize.
+func purgeWorstTxs(sorted_txs []*OneTxToSend, maxsize uint64) (cnt, bytes uint64) {
+	startBatch() // do not update fee packages after each tx, as it would take forever
+	for idx := len(sorted_txs) - 1; idx >= 0 && TransactionsToSendSize > maxsize; idx-- {
+		worst_tx := sorted_txs[idx]
+		cnt++
+		bytes += uint64(worst_tx.Footprint)
+		worst_tx.Delete(false, 0)
+	}
+	finishBatch()
+	return
+}
+
 func removeExcessiveTxs() {
 	var cnt, bytes uint64
 	if len(GetMPInProgressTicket) != 0 {
@@ -212,16 +229,7 @@ func removeExcessiveTxs() {
 		if worst_spkb != 0 {
 			CurrentFeeAdjustedSPKB = worst_spkb // new txs will need to pay more than the ones we are about to remove
 		}
-		FeePackagesDirty = true // do not update fee packages while doing this, as it will take forever
-		for idx := len(sorted_txs) - 1; idx >= 0; idx-- {
-			worst_tx := sorted_txs[idx]
-			cnt++
-			bytes += uint64(worst_tx.Footprint)
-			worst_tx.Delete(false, 0)
-			if TransactionsToSendSize <= common.MaxMempoolSize() {
-				break
-			}
-		}
+		cnt, bytes = purgeWorstTxs(sorted_txs, common.MaxMempoolSize())
 	}
 	if cnt > 0 {
 		common.CountSafeAdd("TxPurgedSizCnt", cnt)
@@ -338,10 +346,10 @@ func (tx *OneTxToSend) GetChildren() (result []*OneTxToSend) {
 // If any of the children has other unconfirmed parents, they are also included in the result.
 // The result is sorted with the input parent first and always with parents before their children.
 func (tx *OneTxToSend) GetItWithAllChildren() (result []*OneTxToSend) {
-	already_included := make(map[*OneTxToSend]struct{}, 256)
+	already_included := make(map[*OneTxToSend]struct{})
 
-	result = make([]*OneTxToSend, 1, 256)
-	result[0] = tx // our starting (parent) tx shall be the first element of the result
+	result = make([]*OneTxToSend, 1, 4) // most of the packages are small and they keep this buffer
+	result[0] = tx                      // our starting (parent) tx shall be the first element of the result
 	already_included[tx] = struct{}{}
 
 	for idx := 0; idx < len(result); idx++ {

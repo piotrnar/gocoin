@@ -6,9 +6,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
 // testRandomPool fills the mempool with a random mix of txs (parents, children with one or more parents),
@@ -163,33 +165,37 @@ func TestSortFingers(t *testing.T) {
 	}
 }
 
+// testPackages returns the ids of all the txs from each package, additionally checking the packages.
+func testPackages(t *testing.T) map[string]string {
+	t.Helper()
+	res := make(map[string]string, len(FeePackages))
+	for _, pkg := range FeePackages {
+		if VerifyMempoolSort(pkg.Txs) {
+			t.Fatal("child before its parent in a package")
+		}
+		ids := make([]string, 0, len(pkg.Txs))
+		var fee uint64
+		var weight int
+		for _, t2s := range pkg.Txs {
+			ids = append(ids, t2s.Hash.String()[:16])
+			fee += t2s.Fee
+			weight += t2s.Weight()
+		}
+		if fee != pkg.Fee || weight != pkg.Weight {
+			t.Fatal("package's fee or weight is wrong")
+		}
+		sort.Strings(ids)
+		res[pkg.Txs[0].Hash.String()] = strings.Join(ids, ",")
+	}
+	if len(res) != len(FeePackages) {
+		t.Fatal("two packages starting with the same tx")
+	}
+	return res
+}
+
 // Fee packages updated on the fly must be the same as when built from scratch.
 func TestPackagesUpdate(t *testing.T) {
-	snapshot := func() map[string]string {
-		res := make(map[string]string, len(FeePackages))
-		for _, pkg := range FeePackages {
-			if VerifyMempoolSort(pkg.Txs) {
-				t.Fatal("child before its parent in a package")
-			}
-			ids := make([]string, 0, len(pkg.Txs))
-			var fee uint64
-			var weight int
-			for _, t2s := range pkg.Txs {
-				ids = append(ids, t2s.Hash.String()[:16])
-				fee += t2s.Fee
-				weight += t2s.Weight()
-			}
-			if fee != pkg.Fee || weight != pkg.Weight {
-				t.Fatal("package's fee or weight is wrong")
-			}
-			sort.Strings(ids)
-			res[pkg.Txs[0].Hash.String()] = strings.Join(ids, ",")
-		}
-		if len(res) != len(FeePackages) {
-			t.Fatal("two packages starting with the same tx")
-		}
-		return res
-	}
+	snapshot := func() map[string]string { return testPackages(t) }
 
 	var compared, bigger int
 	testRandomPool(t, 7, 600, func() {
@@ -227,4 +233,155 @@ func TestPackagesUpdate(t *testing.T) {
 		t.Fatal("the test did not check enough:", compared, bigger)
 	}
 	testMempoolOK(t)
+}
+
+// testSortingLikeNew checks that the sorted list and the packages are up to date and as good as when built from scratch.
+func testSortingLikeNew(t *testing.T) {
+	t.Helper()
+	TxMutex.Lock()
+	defer TxMutex.Unlock()
+	if SortListDirty || FeePackagesDirty {
+		t.Fatal("sorting is dirty", SortListDirty, FeePackagesDirty)
+	}
+	if checkFeeList() || VerifyMempoolSort(GetSortedMempool()) || VerifyMempoolSort(GetSortedMempoolRBF()) {
+		t.Fatal("sorting broken")
+	}
+	var last, prev *OneTxToSend // last is the last one without unconfirmed parents
+	var cnt, fingers int
+	for t2s := BestT2S; t2s != nil; t2s = t2s.worse {
+		if t2s.better != prev || prev != nil && t2s.SortRank <= prev.SortRank {
+			t.Fatal("sorted list broken")
+		}
+		if t2s.MemInputCnt == 0 {
+			if last != nil && isFirstTxBetter(t2s, last) {
+				t.Fatal("tx at a wrong position")
+			}
+			last = t2s
+		}
+		if t2s.sortFinger {
+			if sortFingers[fingers] != t2s || t2s.MemInputCnt != 0 {
+				t.Fatal("wrong finger")
+			}
+			fingers++
+		}
+		prev = t2s
+		cnt++
+	}
+	if prev != WorstT2S || cnt != len(TransactionsToSend) || fingers != len(sortFingers) {
+		t.Fatal("sorted list incomplete", cnt, len(TransactionsToSend), fingers, len(sortFingers))
+	}
+
+	groups := func() (res []string) {
+		for _, r := range GetMempoolFees(1 << 60) {
+			ids := make([]string, 0, len(r.Txs))
+			for _, x := range r.Txs {
+				ids = append(ids, x.Hash.String())
+			}
+			sort.Strings(ids)
+			res = append(res, strings.Join(ids, ","))
+		}
+		sort.Strings(res)
+		return
+	}
+	pkgs, grps := testPackages(t), groups()
+	SortListDirty, FeePackagesDirty = true, true
+	new_grps := groups()
+	new_pkgs := testPackages(t)
+	if len(pkgs) != len(new_pkgs) {
+		t.Fatal("different number of packages:", len(pkgs), len(new_pkgs))
+	}
+	for k, v := range new_pkgs {
+		if pkgs[k] != v {
+			t.Fatal("package differs", k)
+		}
+	}
+	if strings.Join(grps, "|") != strings.Join(new_grps, "|") {
+		t.Fatal("fee groups differ")
+	}
+}
+
+// Removing many txs at once must leave the sorting and the packages like if they were built from scratch.
+func TestSortingBatch(t *testing.T) {
+	defer func(v int) { sortFingerSpacing = v }(sortFingerSpacing)
+	sortFingerSpacing = 5
+	var splits int
+	for seed := int64(1); seed <= 10; seed++ {
+		testRandomPool(t, seed, 800, nil)
+		rnd := rand.New(rand.NewSource(seed))
+		TxMutex.Lock()
+		GetSortedMempoolRBF()
+		TxMutex.Unlock()
+		for round := 0; round < 6 && len(TransactionsToSend) > 40; round++ {
+			TxMutex.Lock()
+			sorted := GetSortedMempool()
+			if round%2 == 1 { // the mempool got full
+				purgeWorstTxs(GetSortedMempoolRBF(), TransactionsToSendSize*9/10)
+				TxMutex.Unlock()
+				testSortingLikeNew(t)
+				testMempoolOK(t)
+				continue
+			}
+			var picked []*OneTxToSend
+			for i := 0; i < len(sorted)/8; i++ {
+				picked = append(picked, sorted[rnd.Intn(len(sorted))])
+			}
+			mined := withAllParents(picked)
+			var txs []*btc.Tx
+			var conflict *OneTxToSend
+			for _, x := range sorted { // parents first
+				if _, ok := mined[x]; ok {
+					txs = append(txs, x.Tx)
+				} else if x.MemInputCnt == 0 && !x.HasNoChildren() {
+					conflict = x
+				}
+				if len(x.inPackages) > 1 {
+					splits++
+				}
+			}
+			TxMutex.Unlock()
+			if conflict != nil { // this one gets removed with all its children
+				txs = append(txs, testTx(1, 3, conflict.TxIn[0].Input))
+			}
+
+			for _, tx := range txs {
+				rec := &utxo.UtxoRec{TxID: tx.Hash.Hash, InBlock: 100}
+				for _, o := range tx.TxOut {
+					rec.Outs = append(rec.Outs, &utxo.UtxoTxOut{PKScr: o.Pk_script, Value: o.Value})
+				}
+				var k utxo.UtxoKeyType
+				copy(k[:], rec.TxID[:])
+				common.BlockChain.Unspent.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+			}
+			BlockCommitInProgress(true)
+			BlockMined(testBlock(txs...))
+			if !SortingDisabled {
+				t.Fatal("SortingDisabled not restored")
+			}
+			BlockCommitInProgress(false)
+			for _, tx := range txs {
+				if testInPool(tx) {
+					t.Fatal("mined tx still in the mempool")
+				}
+			}
+			if conflict != nil && testInPool(conflict.Tx) {
+				t.Fatal("conflicting tx still in the mempool")
+			}
+			testSortingLikeNew(t)
+			testMempoolOK(t)
+		}
+	}
+	if splits == 0 {
+		t.Fatal("no txs with many packages")
+	}
+
+	// if nobody is using the sorting, do not waste time on it
+	testRandomPool(t, 1, 100, nil)
+	TxMutex.Lock()
+	tx := GetSortedMempoolRBF()[0].Tx
+	LastSortingDone = time.Now().Add(-2 * AUTO_FEE_PKGS_SUSPEND_AFTER)
+	TxMutex.Unlock()
+	BlockMined(testBlock(tx))
+	if !FeePackagesDirty {
+		t.Fatal("packages updated, even though not needed")
+	}
 }
