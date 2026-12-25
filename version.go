@@ -4,4 +4,4 @@ import (
 	// This file use to be only to make "go get" working.
 )
 
-const Version = "1.12.1p"
+const Version = "1.12.1"
