@@ -300,6 +300,60 @@ func testSortingLikeNew(t *testing.T) {
 	}
 }
 
+// testPurge removes the worst txs and checks if they were the right ones, by comparing with what browseByFee() gives.
+// Call it with locked TxMutex.
+func testPurge(t *testing.T, need uint64) {
+	t.Helper()
+	defer func() {
+		if t.Failed() {
+			TxMutex.Unlock() // so the other tests do not hang
+		}
+	}()
+	var all []*MPFeeRec
+	if !SortListDirty && !FeePackagesDirty {
+		all = GetMempoolFees(1 << 60)
+	}
+	before := len(TransactionsToSend)
+	worst, next := findWorstTxs(need)
+	if all == nil {
+		all = GetMempoolFees(1 << 60)
+	}
+
+	var bytes, last_bytes uint64
+	var txs int
+	for i, rec := range worst {
+		exp := all[len(all)-1-i]
+		if rec.betterThan(exp.Fee, exp.Weight) || exp.betterThan(rec.Fee, rec.Weight) {
+			t.Fatal("not the worst group", i, rec.spkb(), exp.spkb())
+		}
+		last_bytes = 0
+		for _, x := range rec.Txs {
+			last_bytes += uint64(x.Footprint)
+			txs++
+		}
+		bytes += last_bytes
+	}
+	if bytes < need || bytes-last_bytes >= need {
+		t.Fatal("wrong size", need, bytes, last_bytes)
+	}
+	if exp := all[len(all)-1-len(worst)]; next == nil || next.spkb() != exp.spkb() {
+		t.Fatal("wrong fee rate of the next group")
+	}
+
+	cnt, size, spkb := purgeWorstTxs(need)
+	// taking the packages apart makes the txs a bit smaller, before they get removed
+	if int(cnt) != txs || size > bytes || size < bytes*9/10 || spkb != next.spkb() || len(TransactionsToSend) != before-txs {
+		t.Fatal("wrong result", cnt, txs, size, bytes)
+	}
+	for _, rec := range worst {
+		for _, x := range rec.Txs {
+			if testInPool(x.Tx) {
+				t.Fatal("tx not purged")
+			}
+		}
+	}
+}
+
 // Removing many txs at once must leave the sorting and the packages like if they were built from scratch.
 func TestSortingBatch(t *testing.T) {
 	defer func(v int) { sortFingerSpacing = v }(sortFingerSpacing)
@@ -315,7 +369,7 @@ func TestSortingBatch(t *testing.T) {
 			TxMutex.Lock()
 			sorted := GetSortedMempool()
 			if round%2 == 1 { // the mempool got full
-				purgeWorstTxs(GetSortedMempoolRBF(), TransactionsToSendSize*9/10)
+				testPurge(t, TransactionsToSendSize/uint64(5+rnd.Intn(100)))
 				TxMutex.Unlock()
 				testSortingLikeNew(t)
 				testMempoolOK(t)
@@ -373,6 +427,20 @@ func TestSortingBatch(t *testing.T) {
 	if splits == 0 {
 		t.Fatal("no txs with many packages")
 	}
+
+	// also when there is nothing to sort by yet, and when everything has to go
+	testRandomPool(t, 1, 300, nil)
+	TxMutex.Lock()
+	SortListDirty, FeePackagesDirty = true, true
+	testPurge(t, 1000)
+	if _, _, spkb := purgeWorstTxs(1 << 60); spkb != 0 || len(TransactionsToSend) != 0 || len(FeePackages) != 0 || BestT2S != nil {
+		t.Fatal("mempool not empty", spkb, len(TransactionsToSend))
+	}
+	if worst, next := findWorstTxs(1); worst != nil || next != nil {
+		t.Fatal("found txs in an empty mempool")
+	}
+	TxMutex.Unlock()
+	testMempoolOK(t)
 
 	// if nobody is using the sorting, do not waste time on it
 	testRandomPool(t, 1, 100, nil)

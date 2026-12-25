@@ -206,30 +206,17 @@ func spenderOf(txid *[32]byte, vout uint32) (*OneTxToSend, int) {
 	return nil, -1
 }
 
-// purgeWorstTxs removes txs from the end of the sorted list, until the mempool is not bigger than maxsize.
-func purgeWorstTxs(sorted_txs []*OneTxToSend, maxsize uint64) (cnt, bytes uint64) {
-	startBatch() // do not update fee packages after each tx, as it would take forever
-	for idx := len(sorted_txs) - 1; idx >= 0 && TransactionsToSendSize > maxsize; idx-- {
-		worst_tx := sorted_txs[idx]
-		cnt++
-		bytes += uint64(worst_tx.Footprint)
-		worst_tx.Delete(false, 0)
-	}
-	finishBatch()
-	return
-}
-
 func removeExcessiveTxs() {
-	var cnt, bytes uint64
 	if len(GetMPInProgressTicket) != 0 {
 		return // don't do it during mpget
 	}
-	if TransactionsToSendSize >= common.MaxMempoolSize()+1e6 { // only remove txs when we are 1MB over the maximum size
-		sorted_txs, worst_spkb := getSortedMempoolRBF()
-		if worst_spkb != 0 {
-			CurrentFeeAdjustedSPKB = worst_spkb // new txs will need to pay more than the ones we are about to remove
-		}
-		cnt, bytes = purgeWorstTxs(sorted_txs, common.MaxMempoolSize())
+	maxsize := common.MaxMempoolSize()
+	if TransactionsToSendSize < maxsize+PURGE_MARGIN_BYTES {
+		return
+	}
+	cnt, bytes, spkb := purgeWorstTxs(TransactionsToSendSize - maxsize)
+	if spkb != 0 {
+		CurrentFeeAdjustedSPKB = spkb // new txs will need to pay at least as much as the worst one that has stayed
 	}
 	if cnt > 0 {
 		common.CountSafeAdd("TxPurgedSizCnt", cnt)

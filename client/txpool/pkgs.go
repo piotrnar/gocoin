@@ -251,6 +251,13 @@ func (pk *OneTxsPackage) hasAllTheParentsFor(child *OneTxToSend) bool {
 	return true
 }
 
+func (pkg *OneTxsPackage) getChunks() []*MPFeeRec {
+	if pkg.chunks == nil {
+		pkg.chunks = getFeeChunks(pkg.Txs)
+	}
+	return pkg.chunks
+}
+
 func sortFeePackages() {
 	if feePackagesReSort {
 		feePackagesReSort = false
@@ -266,10 +273,7 @@ func sortFeePackages() {
 					done[t] = struct{}{}
 				}
 			}
-			if pkg.chunks == nil {
-				pkg.chunks = getFeeChunks(pkg.Txs)
-			}
-			feeChunks = append(feeChunks, pkg.chunks...)
+			feeChunks = append(feeChunks, pkg.getChunks()...)
 		}
 		// Chunks of one package always have different fee rates, so this will not change their order
 		sort.Slice(feeChunks, func(i, j int) bool {
@@ -295,9 +299,14 @@ func emptyFeePackages() {
 	}
 }
 
-// builds FeePackages list, if necessary
+// builds the sorted list, FeePackages and feeChunks, if necessary
 func buildListAndPackages() {
-	defer sortFeePackages()
+	updateListAndPackages()
+	sortFeePackages()
+}
+
+// updateListAndPackages is like buildListAndPackages, but without updating feeChunks (which takes time).
+func updateListAndPackages() {
 	buildSortedList()
 	LastSortingDone = time.Now()
 	if !FeePackagesDirty {
@@ -318,7 +327,15 @@ func buildListAndPackages() {
 
 // GetSortedMempoolRBF is like GetSortedMempool(), but one uses Child-Pays-For-Parent algo.
 func GetSortedMempoolRBF() (result []*OneTxToSend) {
-	result, _ = getSortedMempoolRBF()
+	result = make([]*OneTxToSend, 0, len(TransactionsToSend))
+	browseByFee(func(tx *OneTxToSend, chunk *MPFeeRec) bool {
+		if tx != nil {
+			result = append(result, tx)
+		} else {
+			result = append(result, chunk.Txs...)
+		}
+		return true
+	})
 	return
 }
 
@@ -349,41 +366,16 @@ func browseByFee(cb func(single *OneTxToSend, chunk *MPFeeRec) bool) {
 	}
 }
 
-// getSortedMempoolRBF does GetSortedMempoolRBF(), additionally returning the fee rate (in satoshis per
-// 1000 virtual bytes) of the worst tx or chunk that still fits in the mempool's size limit.
-func getSortedMempoolRBF() (result []*OneTxToSend, worst_spkb uint64) {
-	var worst_fee, worst_weight, cursize uint64
-	result = make([]*OneTxToSend, 0, len(TransactionsToSend))
-	maxsize := common.MaxMempoolSize()
-	browseByFee(func(tx *OneTxToSend, chunk *MPFeeRec) bool {
-		var fee, weight uint64
-		if tx != nil {
-			result = append(result, tx)
-			cursize += uint64(tx.Footprint)
-			fee, weight = tx.Fee, uint64(tx.Weight())
-		} else {
-			result = append(result, chunk.Txs...)
-			for _, t := range chunk.Txs {
-				cursize += uint64(t.Footprint)
-			}
-			fee, weight = chunk.Fee, chunk.Weight
-		}
-		if cursize < maxsize {
-			worst_fee, worst_weight = fee, weight
-		}
-		return true
-	})
-	if worst_weight > 0 {
-		worst_spkb = 4000 * worst_fee / worst_weight
-	}
-	return
-}
-
 // MPFeeRec is a group of txs (parents first) that are worth mining together.
 type MPFeeRec struct {
 	Txs    []*OneTxToSend
 	Weight uint64
 	Fee    uint64
+}
+
+// spkb returns the fee rate in satoshis per 1000 virtual bytes.
+func (r *MPFeeRec) spkb() uint64 {
+	return 4000 * r.Fee / r.Weight
 }
 
 func (r *MPFeeRec) betterThan(fee, weight uint64) bool {
