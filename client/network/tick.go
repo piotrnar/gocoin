@@ -1071,6 +1071,16 @@ func (c *OneConnection) Run() {
 				c.ProcessGetMP(cmd.pl)
 			}
 
+		case "getpeers":
+			if c.X.Authorized {
+				c.SendPeers()
+			}
+
+		case "peers":
+			if cmd.trusted {
+				c.ParsePeers(cmd.pl)
+			}
+
 		case "xauth": // "xauth" supports encryption and makes "auth" deprecated as not secure
 			c.AuthRvcd(cmd.pl)
 

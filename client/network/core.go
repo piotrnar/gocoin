@@ -22,6 +22,7 @@ import (
 
 const (
 	MaxAddrsPerMessage = 500
+	MaxSharedPeers     = 10000            // max number of records in "peers" message (gocoin specific)
 	SendBufSize        = 16 * 1024 * 1024 // If you'd have this much in the send buffer, disconnect the peer
 	SendBufMinSize     = 64 * 1024        // The send buffer starts with this size and grows when needed
 
@@ -859,6 +860,8 @@ func maxmsgsize(cmd string) uint {
 		return 9 + 50000*36 // same as maximum size of getdata
 	case "getmp":
 		return 9 + 8*MAX_GETMP_TXS
+	case "peers":
+		return 9 + MaxSharedPeers*30
 	default:
 		return 1024 // Any other type of block: maximum 1KB payload limit
 	}

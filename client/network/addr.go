@@ -133,6 +133,86 @@ func (c *OneConnection) SendOwnAddr() {
 	}
 }
 
+const (
+	peerUpdated  = iota // we already had it
+	peerAdded           // new record
+	peerRejected        // new, but there is no more space in the DB
+)
+
+// storeReceivedPeer puts an address that we got from this peer into the database.
+func (c *OneConnection) storeReceivedPeer(a *peersdb.PeerAddr) int {
+	k := qdb.KeyType(a.UniqID())
+	peersdb.Lock()
+	defer peersdb.Unlock()
+	if v := peersdb.PeerDB.Get(k); v != nil {
+		op := peersdb.NewPeer(v)
+		if !op.SeenAlive && a.Time > op.Time {
+			op.Time = a.Time // only update the time if peer not seen alive (yet)
+		}
+		peersdb.PeerDB.Put(k, op.Bytes())
+		return peerUpdated
+	}
+	if peersdb.PeerDB.Count() >= peersdb.MaxPeersInDB+peersdb.MaxPeersDeviation {
+		return peerRejected
+	}
+	a.CameFromIP = c.PeerAddr.Ip4[:]
+	peersdb.PeerDB.Put(k, a.Bytes())
+	return peerAdded
+}
+
+// SendPeers sends "peers" message, which is the response to "getpeers" from an authorized peer.
+// It has the same format as "addr", but carries all the peers that we know to be alive (up to
+// MaxSharedPeers of the most recently seen ones).
+func (c *OneConnection) SendPeers() {
+	if peersdb.ConnectOnly != "" {
+		return // we do not use our database in this mode
+	}
+	seen_after := uint32(time.Now().Add(-peersdb.ExpireAlivePeerAfter).Unix())
+	pers := peersdb.GetRecentPeers(MaxSharedPeers, true, func(p *peersdb.PeerAddr) bool {
+		return !p.SeenAlive || p.Banned != 0 || p.FailCount != 0 || p.Time < seen_after ||
+			p.Ip4 == c.PeerAddr.Ip4 // the peer does not need its own address
+	})
+	if len(pers) == 0 {
+		return
+	}
+	buf := new(bytes.Buffer)
+	btc.WriteVlen(buf, uint64(len(pers)))
+	for _, p := range pers {
+		binary.Write(buf, binary.LittleEndian, p.Time)
+		buf.Write(p.NetAddr.Bytes())
+	}
+	c.SendRawMsg("peers", buf.Bytes(), true)
+}
+
+// ParsePeers parses "peers" message. Only call it if the message came from an authorized peer.
+// The new records are not marked as SeenAlive, because we have not connected to them yet.
+// The most recently seen ones will be tried first (see peersdb.GetPeersToTry).
+func (c *OneConnection) ParsePeers(pl []byte) {
+	b := bytes.NewBuffer(pl)
+	cnt, er := btc.ReadVLen(b)
+	if er != nil || cnt > MaxSharedPeers || uint64(b.Len()) != 30*cnt {
+		c.DoS("PeersError")
+		return
+	}
+	var stats [3]uint64
+	var invalid uint64
+	now := uint32(time.Now().Unix())
+	for ; cnt > 0; cnt-- {
+		a := peersdb.NewPeer(b.Next(30))
+		if !peersdb.IsV4Mapped(a.Ip6[:]) || !sys.ValidIp4(a.Ip4[:]) || a.Port == 0 ||
+			(a.Services&btc.SERVICE_SEGWIT) == 0 {
+			invalid++
+			continue
+		}
+		a.Time = min(a.Time, now)
+		stats[c.storeReceivedPeer(a)]++
+	}
+	common.CountSafeAdd("PeersGotOld", stats[peerUpdated])
+	common.CountSafeAdd("PeersGotNew", stats[peerAdded])
+	common.CountSafeAdd("PeersGotNoSpace", stats[peerRejected])
+	common.CountSafeAdd("PeersGotInvalid", invalid)
+}
+
 // ParseAddr parses the network's "addr" message.
 func (c *OneConnection) ParseAddr(pl []byte) {
 	var c_ip6, c_ip_invalid, c_future, c_old, c_new_rejected, c_new_taken, c_stale, c_no_segwit uint64
@@ -168,27 +248,14 @@ func (c *OneConnection) ParseAddr(pl []byte) {
 				c_stale++ // addr older than 24 hour - ignore it, if we have enough in the DB
 				continue
 			}
-			k := qdb.KeyType(a.UniqID())
-			peersdb.Lock()
-			v := peersdb.PeerDB.Get(k)
-			if v != nil {
-				op := peersdb.NewPeer(v)
-				if !op.SeenAlive && a.Time > op.Time {
-					op.Time = a.Time // only update the time if peer not seen alive (yet)
-				}
-				a = op
+			switch c.storeReceivedPeer(a) {
+			case peerUpdated:
 				c_old++
-			} else {
-				if peersdb.PeerDB.Count() >= peersdb.MaxPeersInDB+peersdb.MaxPeersDeviation {
-					c_new_rejected++
-					goto unlock_db
-				}
-				a.CameFromIP = c.PeerAddr.Ip4[:]
+			case peerAdded:
 				c_new_taken++
+			case peerRejected:
+				c_new_rejected++
 			}
-			peersdb.PeerDB.Put(k, a.Bytes())
-		unlock_db:
-			peersdb.Unlock()
 		}
 	}
 	common.CounterMutex.Lock()

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
+	"github.com/piotrnar/gocoin/client/peersdb"
 	"github.com/piotrnar/gocoin/lib/btc"
 	"github.com/piotrnar/gocoin/lib/others/sys"
 	"github.com/piotrnar/gocoin/lib/secp256k1"
@@ -330,6 +331,11 @@ func (c *OneConnection) AuthAckRcvd(cmd *BCmsg) {
 
 	if synchronized {
 		c.GetMPNow() // No point in asking non-synched nodes for their mempool
+	}
+
+	if peersdb.ConnectOnly == "" {
+		// Always ask first, as versions not knowing "peers" would disconnect us for sending it
+		c.SendRawMsg("getpeers", nil, false)
 	}
 }
 
