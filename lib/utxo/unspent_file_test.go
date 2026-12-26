@@ -162,3 +162,52 @@ func TestSaveError(t *testing.T) {
 		t.Error("DB should be still dirty")
 	}
 }
+
+// TestSaveInARow checks that saving which starts before the previous file is complete does not mix up the files.
+func TestSaveInARow(t *testing.T) {
+	useAllocator(t)
+	UTXO_WRITING_TIME_TARGET = 0
+	dir := t.TempDir() + string(os.PathSeparator)
+	db := newTestDB(dir, 60000)
+
+	var saved []uint32
+	db.fileMutex.Lock() // like if the first file was still being flushed to the disk
+	for i := 0; i < 3; i++ {
+		saved = append(saved, db.LastBlockHeight)
+		if !db.Save() {
+			t.Fatal("not saving")
+		}
+		db.writingDone.Wait() // it must not wait for the disk
+		if i > 0 {
+			db.LastBlockHeight++ // the first two are for the same block, so they use the same temporary file
+		}
+	}
+	db.Save()
+	db.AbortWriting() // ... neither must this one
+	db.fileMutex.Unlock()
+	db.lastFileClosed.Wait()
+
+	os.Rename(dir+"UTXO.db", dir+"last")
+	for fname, height := range map[string]uint32{"last": saved[2], "UTXO.old": saved[1]} {
+		res := NewUnspentDb(&NewUnspentOpts{Dir: dir, Rescan: true})
+		if er := res.load(fname, nil); er != nil {
+			t.Fatal(fname, er)
+		}
+		db.LastBlockHeight = height
+		compareDBs(t, db, res)
+	}
+	if files, _ := filepath.Glob(dir + "*.tmp"); len(files) != 0 {
+		t.Error("files left:", files)
+	}
+}
+
+func TestUndoFileError(t *testing.T) {
+	useAllocator(t)
+	dir := t.TempDir() + string(os.PathSeparator)
+	db := newTestDB(dir, 10)
+	os.WriteFile(dir+"undo", nil, 0600) // the folder cannot be created
+	db.CommitBlockTxs(&BlockChanges{Height: 1235, UndoData: make(map[[32]byte]*UtxoRec)}, make([]byte, 32))
+	if db.LastBlockHeight != 1235 || db.CanUndo() == nil {
+		t.Error("block not committed or undo file present")
+	}
+}

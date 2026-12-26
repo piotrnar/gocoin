@@ -108,6 +108,7 @@ type UnspentDB struct {
 	dir_undo        string
 	LastBlockHash   []byte
 	lastFileClosed  sync.WaitGroup
+	fileMutex       sync.Mutex // so only one writeFile() is running at a time
 	writingDone     sync.WaitGroup
 	MapMutex        [256]paddedMutex // used to access HashMap
 	sync.Mutex
@@ -414,10 +415,6 @@ func (db *UnspentDB) save() {
 	defer db.writingDone.Done()
 	defer db.WritingInProgress.Clr()
 
-	if !db.db_file_corrupt.Get() { // otherwise UTXO.old is the only good copy that we have
-		os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
-	}
-
 	start_time := time.Now()
 	time_target := UTXO_WRITING_TIME_TARGET
 	hurryup := time_target == 0
@@ -539,6 +536,23 @@ func (db *UnspentDB) save() {
 func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buffers chan<- []byte, aborted <-chan struct{}) {
 	defer db.lastFileClosed.Done()
 
+	// The previous file may still be getting flushed to the disk
+	db.fileMutex.Lock()
+	defer db.fileMutex.Unlock()
+
+	select {
+	case <-aborted: // before we have even started, so leave UTXO.db where it is
+		for dat := range data {
+			buffers <- dat
+		}
+		return
+	default:
+	}
+
+	if !db.db_file_corrupt.Get() { // otherwise UTXO.old is the only good copy that we have
+		os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
+	}
+
 	of, er := os.Create(fname)
 	if er == nil {
 		_, er = of.Write(hdr)
@@ -562,13 +576,19 @@ func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buf
 	}
 
 	if of != nil {
+		// Without it, a power cut could leave us with UTXO.db having a part of the data missing
+		if er == nil && !abort {
+			er = of.Sync()
+		}
 		if e := of.Close(); er == nil {
 			er = e
 		}
 	}
 	if er == nil && !abort {
+		syncDir(db.dir_undo) // we may need the undo files after starting from this UTXO.db
 		if er = os.Rename(fname, db.dir_utxo+"UTXO.db"); er == nil {
 			db.db_file_corrupt.Clr()
+			syncDir(db.dir_utxo)
 		}
 	}
 	if er != nil && !abort {
@@ -578,6 +598,30 @@ func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buf
 	if er != nil || abort {
 		os.Remove(fname)
 	}
+}
+
+// syncDir makes sure that the new names of the files in the given folder are stored on the disk.
+// Not every system supports it (e.g. Windows does not), so the errors are ignored.
+func syncDir(dir string) {
+	if d, er := os.Open(dir); er == nil {
+		d.Sync()
+		d.Close()
+	}
+}
+
+// writeFileSync is like os.WriteFile, but returns only after the data has been stored on the disk.
+func writeFileSync(fname string, data []byte) (er error) {
+	f, er := os.Create(fname)
+	if er != nil {
+		return
+	}
+	if _, er = f.Write(data); er == nil {
+		er = f.Sync()
+	}
+	if e := f.Close(); er == nil {
+		er = e
+	}
+	return
 }
 
 // CommitBlockTxs commits the given add/del transactions to UTXO and Unwind DBs.
@@ -607,8 +651,13 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 				os.MkdirAll(db.dir_undo, 0770)
 				db.undo_dir_created = true
 			}
-			os.WriteFile(db.dir_undo+"tmp", bu.Bytes(), 0666)
-			os.Rename(db.dir_undo+"tmp", undo_fn)
+			er := writeFileSync(db.dir_undo+"tmp", bu.Bytes())
+			if er == nil {
+				er = os.Rename(db.dir_undo+"tmp", undo_fn)
+			}
+			if er != nil {
+				fmt.Println("ERROR: undo file for block", changes.Height, "not saved:", er.Error())
+			}
 			wg.Done()
 		}()
 	}
