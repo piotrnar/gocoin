@@ -19,6 +19,10 @@
       when leaving the page,
     * <form> submits - sent via fetch(), with the response rendered as a page
       (or saved as a file, for the zip downloads).
+
+   Mind that a page's scripts are executed again each time the page is opened,
+   so at their top level use "var" - re-declaring a "const" or "let" is an error,
+   which stops the entire script.
    --------------------------------------------------------------------------- */
 
 var spa_gen = 0            // incremented each time a page is unloaded

@@ -405,7 +405,7 @@ function ip2sort(ip) {
 }
 
 // what to sort by, and whether to start from the highest value
-const conns_sort_keys = {
+var conns_sort_keys = {
 	id   : [function(c) { return c.ID }, false],
 	age  : [function(c) { return -Date.parse(c.ConnectedAt) }, true],
 	ip   : [function(c) { return ip2sort(c.PeerIp) }, false],
@@ -445,7 +445,7 @@ function conns_to_show() {
 	return cs
 }
 
-const flag_names = {
+var flag_names = {
 	N: "serves the complete block chain",
 	n: "serves only the last 288 blocks",
 	H: "wants new blocks to be announced by headers",
