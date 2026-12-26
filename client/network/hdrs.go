@@ -107,7 +107,7 @@ func (c *OneConnection) ProcessNewHeader(hdr []byte) (int, *OneBlockToGet) {
 		}
 	}
 
-	b2g =&OneBlockToGet{Started: c.LastMsgTime, Block: bl, BlockTreeNode: node, InProgress: 0}
+	b2g = &OneBlockToGet{Started: c.LastMsgTime, Block: bl, BlockTreeNode: node, InProgress: 0}
 	AddB2G(b2g)
 	if node.Height > LastCommitedHeader.Height {
 		LastCommitedHeader = node
@@ -274,67 +274,66 @@ func (c *OneConnection) GetHeaders(pl []byte) {
 		return
 	}
 
-	var best_block, last_block *chain.BlockTreeNode
+	if len(h2get) == 0 {
+		h2get = append(h2get, hashstop) // no locator, so the peer wants to start from this block
+	}
 
 	// Only serve the headers of the blocks that we have, as the peer may then ask us
 	// for these blocks. LastCommitedHeader may be far ahead of what we have fetched.
 	// Never lock Last.Mutex while holding BlockIndexAccess (see GetBlocks)
 	common.Last.Mutex.Lock()
-	last_block = common.Last.Block
+	last_block := common.Last.Block
 	common.Last.Mutex.Unlock()
 
 	common.BlockChain.BlockIndexAccess.Lock()
-
-	//fmt.Println("GetHeaders", len(h2get), hashstop.String())
-	if len(h2get) > 0 {
-		for i := range h2get {
-			if bl, ok := common.BlockChain.BlockIndex[h2get[i].BIdx()]; ok {
-				if best_block == nil || bl.Height > best_block.Height {
-					//fmt.Println(" ... bbl", i, bl.Height, bl.BlockHash.String())
-					best_block = bl
-				}
-			}
-		}
-	} else {
-		best_block = common.BlockChain.BlockIndex[hashstop.BIdx()]
-	}
-
-	if best_block == nil {
+	active := activeChainNodes(last_block)
+	from := findLocator(active, h2get)
+	if from < 0 {
 		common.CountSafe("GetHeadersBadBlock")
-		best_block = common.BlockChain.BlockTreeRoot
+		from = 0 // nothing in common, so start from the genesis block
 	}
-
-	var resp []byte
-	var cnt uint32
-
-	defer func() {
-		// If we get a hash of an old orphaned blocks, FindPathTo() will panic, so...
-		if r := recover(); r != nil {
-			common.CountSafe("GetHeadersOrphBlk")
-		}
-
-		common.BlockChain.BlockIndexAccess.Unlock()
-
-		// send the response
-		out := new(bytes.Buffer)
-		btc.WriteVlen(out, uint64(cnt))
-		out.Write(resp)
-		c.SendRawMsg("headers", out.Bytes(), false)
-	}()
-
-	for cnt < 2000 {
-		if last_block.Height <= best_block.Height {
-			break
-		}
-		best_block = best_block.FindPathTo(last_block)
-		if best_block == nil {
-			break
-		}
-		resp = append(resp, append(best_block.BlockHeader[:], 0)...) // 81st byte is always zero
-		cnt++
+	nodes := active[from+1:]
+	nodes = nodes[:min(len(nodes), 2000)]
+	resp := make([]byte, 0, 9+81*len(nodes))
+	resp = resp[:btc.PutVlen(resp[:9], len(nodes))]
+	for _, n := range nodes {
+		resp = append(append(resp, n.BlockHeader[:]...), 0) // 81st byte is always zero
 	}
+	common.BlockChain.BlockIndexAccess.Unlock()
 
-	// Note: the deferred function will be called before exiting
+	c.SendRawMsg("headers", resp, false)
+}
+
+// activeChain has the nodes of our main chain, indexed by height. Use activeChainNodes() to get it.
+var activeChain []*chain.BlockTreeNode
+
+// activeChainNodes returns all the blocks from the genesis up to the given one, indexed by height.
+// It only needs to go through the blocks that have changed since the last call.
+// Make sure to call it with BlockIndexAccess locked and do not use the result after unlocking it.
+func activeChainNodes(last *chain.BlockTreeNode) []*chain.BlockTreeNode {
+	if cnt := int(last.Height) + 1; cnt <= len(activeChain) {
+		clear(activeChain[cnt:])
+		activeChain = activeChain[:cnt]
+	} else {
+		activeChain = append(activeChain, make([]*chain.BlockTreeNode, cnt-len(activeChain))...)
+	}
+	// if a node is already there, then so are all its parents
+	for n := last; n != nil && activeChain[n.Height] != n; n = n.Parent {
+		activeChain[n.Height] = n
+	}
+	return activeChain
+}
+
+// findLocator returns the height of the first block from the locator that is in our main chain, or -1 if there is none.
+// The locator may start with blocks of another branch (e.g. after a reorg), so they must be skipped.
+// Make sure to call it with BlockIndexAccess locked.
+func findLocator(active []*chain.BlockTreeNode, locator []*btc.Uint256) int {
+	for _, h := range locator {
+		if n := common.BlockChain.BlockIndex[h.BIdx()]; n != nil && int(n.Height) < len(active) && active[n.Height] == n {
+			return int(n.Height)
+		}
+	}
+	return -1
 }
 
 func (c *OneConnection) sendGetHeaders() {

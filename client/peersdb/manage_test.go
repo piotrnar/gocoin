@@ -198,3 +198,19 @@ func TestBannedIncomingConnection(t *testing.T) {
 		t.Error("ban changed", r.String())
 	}
 }
+
+// TestSeedsQueryDue checks how often the DNS seeds are queried.
+func TestSeedsQueryDue(t *testing.T) {
+	defer func() { nextSeedsQuery, seedsQueryDelay = time.Time{}, retrySeedsAfter }()
+	nextSeedsQuery, seedsQueryDelay = time.Time{}, retrySeedsAfter
+	var cnt int
+	now := time.Now()
+	for sec := 0; sec < 24*3600; sec++ {
+		if seedsQueryDue(now.Add(time.Duration(sec) * time.Second)) {
+			cnt++
+		}
+	}
+	if cnt < 24 || cnt > 32 {
+		t.Error("seeds queried", cnt, "times in 24 hours")
+	}
+}

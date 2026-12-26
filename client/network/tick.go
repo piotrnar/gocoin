@@ -27,6 +27,7 @@ var (
 	TCPServerStarted   bool
 	next_drop_peer     time.Time
 	next_clean_hammers time.Time
+	next_tcp_server    time.Time // do not try to start the TCP server before that (protected by Mutex_net)
 
 	NextConnectFriends time.Time = time.Now()
 	AuthPubkeys        [][]byte
@@ -49,6 +50,8 @@ var (
 const (
 	peersToTryPeriod = 15 * time.Second
 	networkOkPeriod  = 30 * time.Second // if we got no data for that long, it may be our network that is down
+
+	tcpServerRetryPeriod = time.Minute // if we could not listen on the TCP port, try again after that time
 )
 
 // networkOk returns true if we have recently been receiving data from any peer.
@@ -363,6 +366,23 @@ func DoNetwork(ad *peersdb.PeerAddr) {
 	}()
 }
 
+func tcpServerRunning() (yes bool) {
+	Mutex_net.Lock()
+	yes = TCPServerStarted
+	Mutex_net.Unlock()
+	return
+}
+
+// startTCPServer starts the TCP server, unless it is already running or has just failed.
+func startTCPServer(now time.Time) {
+	Mutex_net.Lock()
+	defer Mutex_net.Unlock()
+	if !TCPServerStarted && now.After(next_tcp_server) {
+		TCPServerStarted = true
+		go tcp_server()
+	}
+}
+
 // TCP server
 func tcp_server() {
 	var ad net.TCPAddr
@@ -376,6 +396,11 @@ func tcp_server() {
 	lis, e := net.ListenTCP("tcp4", &ad)
 	if e != nil {
 		fmt.Println("ListenTCP", e.Error())
+		// Leaving TCPServerStarted set would make NetCloseAll() wait forever
+		Mutex_net.Lock()
+		TCPServerStarted = false
+		next_tcp_server = time.Now().Add(tcpServerRetryPeriod)
+		Mutex_net.Unlock()
 		return
 	}
 	defer lis.Close()
@@ -390,7 +415,14 @@ func tcp_server() {
 		if ica < common.Get(&common.CFG.Net.MaxInCons) {
 			lis.SetDeadline(time.Now().Add(100 * time.Millisecond))
 			tc, e := lis.AcceptTCP()
-			if e == nil && common.IsListenTCP() {
+			if e != nil {
+				if ne, ok := e.(net.Error); !ok || !ne.Timeout() {
+					common.CountSafe("NetAcceptError") // e.g. too many open files
+					time.Sleep(100 * time.Millisecond)
+				}
+			} else if !common.IsListenTCP() {
+				tc.Close()
+			} else {
 				var terminate bool
 
 				// set port to default, for incomming connections
@@ -577,14 +609,11 @@ func ConnectFriends() {
 }
 
 func NetworkTick() {
-	if common.IsListenTCP() {
-		if !TCPServerStarted {
-			TCPServerStarted = true
-			go tcp_server()
-		}
-	}
-
 	now := time.Now()
+
+	if common.IsListenTCP() {
+		startTCPServer(now)
+	}
 
 	// Push GetHeaders if not in progress
 	Mutex_net.Lock()
@@ -725,6 +754,8 @@ func NetworkTick() {
 		}
 		if ad := choosePeerToConnect(now, required_mask, conn_cnt, max_cnt); ad != nil {
 			DoNetwork(ad)
+		} else if conn_cnt == 0 {
+			peersdb.RetrySeeds(now)
 		}
 	}
 	txRequestsTick(now)
@@ -1030,7 +1061,9 @@ func (c *OneConnection) Run() {
 
 		case "feefilter":
 			if len(cmd.pl) >= 8 {
+				c.Mutex.Lock()
 				c.X.MinFeeSPKB = int64(binary.LittleEndian.Uint64(cmd.pl[:8]))
+				c.Mutex.Unlock()
 				//fmt.Println(c.PeerAddr.Ip(), c.Node.Agent, "feefilter", c.X.MinFeeSPKB)
 			}
 

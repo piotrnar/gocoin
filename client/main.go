@@ -471,7 +471,13 @@ func HandleRpcBlock(msg *rpcapi.BlockSubmited) {
 	common.BlockChain.Unspent.AbortWriting()
 	rb.TmQueue = time.Now()
 
-	_, _, e := common.BlockChain.CheckBlock(msg.Block)
+	// The network threads may be adding new headers to the block index right now
+	common.BlockChain.BlockIndexAccess.Lock()
+	_, _, e := common.BlockChain.PreCheckBlock(msg.Block)
+	common.BlockChain.BlockIndexAccess.Unlock()
+	if e == nil {
+		e = common.BlockChain.PostCheckBlock(msg.Block)
+	}
 	if e == nil {
 		e = common.BlockChain.AcceptBlock(msg.Block)
 		rb.TmAccepted = time.Now()
@@ -501,6 +507,10 @@ func HandleRpcBlock(msg *rpcapi.BlockSubmited) {
 		network.LastCommitedHeader = last_block
 	}
 	network.MutexRcv.Unlock()
+
+	retryCachedBlocks = network.CachedBlocksLen() > 0 // some may have been waiting for this one
+	highestAcceptedBlock = max(highestAcceptedBlock, last_block.Height)
+	reset_save_timer()
 
 	msg.Done.Done()
 }

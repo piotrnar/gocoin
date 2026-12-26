@@ -3,6 +3,7 @@ package usif
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,30 @@ func IPChecker(r *http.Request) bool {
 	return false
 }
 
+// crossOrigin returns true if a browser sends us this request on behalf of some other website.
+// Without checking it, any page opened on a machine that is allowed to use the WebUI could e.g. change the node's
+// config or shut it down. GET requests are not checked here, as those that change anything need the session id.
+// Tools other than web browsers do not send these headers, so they are not affected.
+func crossOrigin(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+		// an older browser, or not a secure context - check the other header
+	default:
+		return true
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, er := url.Parse(origin)
+	return er != nil || !strings.EqualFold(u.Host, r.Host)
+}
+
 // Request tracking structure
 type IPStats struct {
 	Count    int
@@ -70,6 +95,11 @@ func TrackingMiddleware(next http.Handler) http.Handler {
 		}
 		ipMutex.Unlock()
 		if IPChecker(r) {
+			if crossOrigin(r) {
+				fmt.Println("WebUI:", r.Method, r.URL.Path, "from", ip, "refused, as it comes from another website:", r.Header.Get("Origin"))
+				http.Error(w, "Cross-origin request refused", http.StatusForbidden)
+				return
+			}
 			next.ServeHTTP(w, r)
 		}
 	})

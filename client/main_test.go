@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/client/network"
+	"github.com/piotrnar/gocoin/client/rpcapi"
 	"github.com/piotrnar/gocoin/lib/btc"
 	"github.com/piotrnar/gocoin/lib/chain"
 )
@@ -105,5 +107,55 @@ func TestPackedCache(t *testing.T) {
 	}
 	if network.CachedBlocksLen() != 0 {
 		t.Fatal("descendants of the invalid block still in the cache")
+	}
+}
+
+// TestSubmitBlock checks submitting blocks via RPC. The one that is refused must not be marked as received,
+// because then we would ignore it, when it comes from the network.
+func TestSubmitBlock(t *testing.T) {
+	openTestChain(t)
+	common.BlockChain.Consensus.MaxPOWBits = 0x207fffff
+	parent := common.BlockChain.LastBlock()
+	mined := func(parent *chain.BlockTreeNode, value uint64, tag byte) []byte {
+		raw := makeTestBlock(t, parent, value, tag).Raw
+		binary.LittleEndian.PutUint32(raw[72:76], 0x207fffff)
+		for !btc.CheckProofOfWork(btc.NewSha2Hash(raw[:80]), 0x207fffff) {
+			raw[76]++
+		}
+		return raw
+	}
+	submit := func(raw []byte) (res interface{}, received bool) {
+		var resp rpcapi.RpcResponse
+		done := make(chan bool)
+		go func() {
+			rpcapi.SubmitBlock(&rpcapi.RpcCommand{Params: []interface{}{hex.EncodeToString(raw)}}, &resp, nil)
+			close(done)
+		}()
+		for {
+			select {
+			case bl := <-rpcapi.RpcBlocks:
+				HandleRpcBlock(bl)
+			case <-done:
+				network.MutexRcv.Lock()
+				_, received = network.ReceivedBlocks[btc.NewSha2Hash(raw[:80]).BIdx()]
+				network.MutexRcv.Unlock()
+				return resp.Result, received
+			}
+		}
+	}
+
+	unknown := &chain.BlockTreeNode{BlockHash: btc.NewSha2Hash([]byte("unknown"))}
+	if res, received := submit(mined(unknown, 50e8, 1)); res != "bad-prevblk" || received {
+		t.Error("block with no parent:", res, received)
+	}
+	if res, received := submit(mined(parent, 51e8, 2)); res == "" || received {
+		t.Error("invalid block:", res, received)
+	}
+	good := mined(parent, 50e8, 3)
+	if res, received := submit(good); res != "" || !received || common.Last.BlockHeight() != parent.Height+1 {
+		t.Error("valid block:", res, received)
+	}
+	if res, received := submit(good); res != "duplicate" || !received || common.Last.BlockHeight() != parent.Height+1 {
+		t.Error("the same block again:", res, received)
 	}
 }

@@ -41,18 +41,26 @@ func process_rpc(b []byte) (out []byte) {
 	return
 }
 
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="jsonrpc"`)
+	w.WriteHeader(http.StatusUnauthorized)
+}
+
 func my_handler(w http.ResponseWriter, r *http.Request) {
 	u, p, ok := r.BasicAuth()
 	if !ok {
 		fmt.Println("No HTTP Authentication data")
+		unauthorized(w)
 		return
 	}
 	if u != common.CFG.RPC.Username {
 		fmt.Println("HTTP Authentication: bad username")
+		unauthorized(w)
 		return
 	}
 	if p != common.CFG.RPC.Password {
 		fmt.Println("HTTP Authentication: bad password")
+		unauthorized(w)
 		return
 	}
 	//fmt.Println("========================handler", r.Method, r.URL.String(), u, p, ok, "=================")
@@ -76,6 +84,7 @@ func my_handler(w http.ResponseWriter, r *http.Request) {
 	switch RpcCmd.Method {
 	case "getblocktemplate":
 		var resp_my RpcGetBlockTemplateResp
+		resp_my.Id = RpcCmd.Id
 		GetNextBlockTemplate(&resp_my.Result)
 
 		if false {
@@ -114,6 +123,7 @@ func my_handler(w http.ResponseWriter, r *http.Request) {
 
 	case "getwork":
 		var resp_my RpcGetWorkResp
+		resp_my.Id = RpcCmd.Id
 		//fmt.Println("geting work...", DO_SEGWIT, WAIT_FOR_SECONDS, DO_NOT_SUBMIT)
 		switch uu := RpcCmd.Params.(type) {
 		case []interface{}:
@@ -146,6 +156,7 @@ func my_handler(w http.ResponseWriter, r *http.Request) {
 	case "getmininginfo":
 		//fmt.Println("getmininginfo...")
 		var rm RpcGetMiningInfoResp
+		rm.Id = RpcCmd.Id
 		rm.Result = mining_info
 		b, _ = json.Marshal(&rm)
 		w.Write(append(b, 0x0a))

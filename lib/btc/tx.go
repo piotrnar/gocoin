@@ -547,6 +547,8 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 		}
 	}()
 
+	b = b[:len(b):len(b)] // slicing is only limited by the capacity, so never read past the end of a truncated tx
+
 	var le, n, lel, idx int
 	var segwit bool
 

@@ -258,3 +258,20 @@ func TestCalcMerkle(t *testing.T) {
 		t.Fatal("mutation not detected")
 	}
 }
+
+// TestNewTxTruncated checks that a truncated tx is refused, also when the buffer has some more data after its end.
+func TestNewTxTruncated(t *testing.T) {
+	tx := &Tx{Version: 1, Lock_time: 5}
+	tx.TxIn = []*TxIn{{ScriptSig: []byte{1, 2, 3}, Sequence: 0xffffffff}}
+	tx.TxOut = []*TxOut{{Value: 1, Pk_script: []byte{0x51}}}
+	raw := append(tx.Serialize(), 1, 2, 3, 4)
+	le := len(raw) - 4
+	if tx, n := NewTx(raw[:le]); tx == nil || n != le {
+		t.Fatal("valid tx not decoded", n)
+	}
+	for i := 0; i < le; i++ {
+		if tx, n := NewTx(raw[:i]); tx != nil || n != 0 {
+			t.Fatal("truncated tx decoded", i, n)
+		}
+	}
+}

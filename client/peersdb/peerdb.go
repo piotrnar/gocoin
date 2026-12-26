@@ -775,32 +775,64 @@ func InitPeers(dir string) {
 		fmt.Printf("Connect to bitcoin network via %d.%d.%d.%d:%d\n",
 			proxyPeer.Ip4[0], proxyPeer.Ip4[1], proxyPeer.Ip4[2], proxyPeer.Ip4[3], proxyPeer.Port)
 	} else if NeedMorePeers() {
-		go func() {
-			switch common.DefaultTcpPort {
-			case 8333: // mainnet
-				initSeeds([]string{
-					"dnsseed.bluematt.me",
-					"seed.bitcoin.jonasschnelli.ch",
-					"seed.btc.petertodd.net",
-					"seed.bitcoin.sprovoost.nl",
-					"dnsseed.emzy.de",
-					"seed.bitcoin.wiz.biz",
-					"seed.mainnet.achownodes.org",
-				}, 8333)
-			case 18333: // testnet3
-				initSeeds([]string{
-					"testnet-seed.bitcoin.jonasschnelli.ch",
-					"seed.tbtc.petertodd.net",
-					"testnet-seed.bluematt.me",
-					"seed.testnet.achownodes.org",
-				}, 18333)
-			case 48333: // testnet4
-				initSeeds([]string{
-					"seed.testnet4.bitcoin.sprovoost.nl",
-					"seed.testnet4.wiz.biz",
-				}, 48333)
-			}
-		}()
+		RetrySeeds(time.Now())
+	}
+}
+
+const (
+	retrySeedsAfter    = time.Minute // query the DNS seeds again after that time...
+	retrySeedsAfterMax = time.Hour   // ... doubling it each time, up to this value
+)
+
+var (
+	nextSeedsQuery  time.Time
+	seedsQueryDelay = retrySeedsAfter
+)
+
+// RetrySeeds queries the DNS seeds (in the background), unless it has been done recently.
+// Call it when there is nobody to connect to, e.g. because the network was down when we were starting.
+// It should be called from the main thread.
+func RetrySeeds(now time.Time) {
+	if ConnectOnly == "" && seedsQueryDue(now) {
+		common.CountSafe("PeersSeedsQuery")
+		go querySeeds()
+	}
+}
+
+// seedsQueryDue returns true if it is time to query the seeds, in which case it also schedules the next time.
+func seedsQueryDue(now time.Time) bool {
+	if now.Before(nextSeedsQuery) {
+		return false
+	}
+	nextSeedsQuery = now.Add(seedsQueryDelay)
+	seedsQueryDelay = min(2*seedsQueryDelay, retrySeedsAfterMax)
+	return true
+}
+
+func querySeeds() {
+	switch common.DefaultTcpPort {
+	case 8333: // mainnet
+		initSeeds([]string{
+			"dnsseed.bluematt.me",
+			"seed.bitcoin.jonasschnelli.ch",
+			"seed.btc.petertodd.net",
+			"seed.bitcoin.sprovoost.nl",
+			"dnsseed.emzy.de",
+			"seed.bitcoin.wiz.biz",
+			"seed.mainnet.achownodes.org",
+		}, 8333)
+	case 18333: // testnet3
+		initSeeds([]string{
+			"testnet-seed.bitcoin.jonasschnelli.ch",
+			"seed.tbtc.petertodd.net",
+			"testnet-seed.bluematt.me",
+			"seed.testnet.achownodes.org",
+		}, 18333)
+	case 48333: // testnet4
+		initSeeds([]string{
+			"seed.testnet4.bitcoin.sprovoost.nl",
+			"seed.testnet4.wiz.biz",
+		}, 48333)
 	}
 }
 

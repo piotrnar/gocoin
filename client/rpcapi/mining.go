@@ -15,16 +15,6 @@ import (
 	"github.com/piotrnar/gocoin/lib/script"
 )
 
-/*
-TODO:
-
-Because of the fix for "BIP68 relative lock-time (sequence locks) never enforced on blocks" issue,
-some checks need to be added to the mining API.
-
-Cheapest approach: at mempool-acceptance time compute each transaction's seqLocks (input heights are already
-looked up there) and store it alongside SigopsCost, then re-check it next to the existing IsFinal() call.
-*/
-
 var (
 	DO_SEGWIT        = false   // set to false for old miners that use "getblocktemplate" but dont support segwit (e.gg. bfgminer 5.5.0)
 	DO_NOT_SUBMIT    = false   // set it to true if you dont want to commit newly mined blocks to the blockchian/network
@@ -132,7 +122,7 @@ func make_coinbase_tx(height uint32) (tx *btc.Tx) {
 	// add first output (for the reward)
 	tx.TxOut = make([]*btc.TxOut, 2)
 	tx.TxOut[0] = new(btc.TxOut)
-	tx.TxOut[0].Value = 50e8
+	tx.TxOut[0].Value = btc.GetBlockReward(height)
 	tx.TxOut[0].Pk_script = the_addr.OutScript()
 
 	// add second output - witness merkle, null for now (to be updated after adding txs to the block)
@@ -167,9 +157,11 @@ func GetWork(r *RpcGetWorkResp) {
 	bl := new(btc.Block)
 
 	common.Last.Mutex.Lock()
-	height := common.Last.Block.Height + 1
-	curtime := get_testnet_timestamp()
-	bits := common.BlockChain.GetNextWorkRequired(common.Last.Block, uint32(curtime))
+	last := common.Last.Block
+	height := last.Height + 1
+	mediantime := last.GetMedianTimePast()
+	curtime := max(get_testnet_timestamp(), mediantime+1)
+	bits := common.BlockChain.GetNextWorkRequired(last, uint32(curtime))
 	common.Last.Mutex.Unlock()
 
 	bl.Txs = make([]*btc.Tx, 1)
@@ -178,7 +170,7 @@ func GetWork(r *RpcGetWorkResp) {
 	bl.Txs[0].SetHash(bl.Txs[0].SerializeNew()) // this will not be the final hash, but to get a propoer weight in the next line
 
 	txpool.TxMutex.Lock()
-	picked, _ := pickTxs(height, uint32(curtime), btc.MAX_BLOCK_WEIGHT-bl.Txs[0].Weight(), true)
+	picked, _ := pickTxs(height, mediantime, btc.MAX_BLOCK_WEIGHT-bl.Txs[0].Weight(), true)
 	txpool.TxMutex.Unlock()
 	for _, v := range picked {
 		bl.Txs = append(bl.Txs, v.Tx)
@@ -200,7 +192,7 @@ func GetWork(r *RpcGetWorkResp) {
 	swap256(target) // getwork is expected to return the target as little endian
 	r.Result.Target = hex.EncodeToString(target)
 	binary.LittleEndian.PutUint32(data[0:4], 0x20000000)
-	copy(data[4:36], common.Last.Block.BlockHash.Hash[:])
+	copy(data[4:36], last.BlockHash.Hash[:])
 	copy(data[36:36+32], merkle)
 	binary.LittleEndian.PutUint32(data[68:72], uint32(curtime))
 	binary.LittleEndian.PutUint32(data[72:76], bits)
@@ -238,7 +230,7 @@ func GetNextBlockTemplate(r *GetBlockTemplateResp) {
 	r.Capabilities = []string{"proposal"}
 	r.Version = 0x20000000
 
-	r.Transactions, r.Coinbasevalue = GetTransactions(height, uint32(r.Mintime))
+	r.Transactions, r.Coinbasevalue = GetTransactions(height, uint32(r.Mintime)-1)
 	r.Coinbasevalue += btc.GetBlockReward(height)
 	r.Coinbaseaux.Flags = ""
 	r.Longpollid = r.PreviousBlockHash
@@ -255,16 +247,40 @@ func GetNextBlockTemplate(r *GetBlockTemplateResp) {
 
 }
 
+// seqLocksOK checks the relative lock-times (BIP68) of a tx from the mempool. Most of them were checked when accepting
+// the tx, but not for the ones that were loaded locally or came from an undone block.
+// Make sure to call it with locked TxMutex.
+func seqLocksOK(t2s *txpool.OneTxToSend) bool {
+	if t2s.Version < 2 || !slices.ContainsFunc(t2s.TxIn, func(in *btc.TxIn) bool {
+		return in.Sequence&script.SEQUENCE_LOCKTIME_DISABLE_FLAG == 0 && in.Sequence&0xffff != 0
+	}) {
+		return true
+	}
+	heights := make([]uint32, len(t2s.TxIn)) // zero means: not mined yet
+	for i, in := range t2s.TxIn {
+		if t2s.MemInputs == nil || !t2s.MemInputs[i] {
+			out := common.BlockChain.Unspent.UnspentGet(&in.Input)
+			if out == nil {
+				return false
+			}
+			heights[i] = out.BlockHeight
+		}
+	}
+	csv := (common.CurrentScriptFlags() & script.VER_CSV) != 0
+	return common.BlockChain.CheckTxFinalAtTip(t2s.Tx, heights, csv) == nil
+}
+
 // pickTxs returns the mempool's txs for the next block, the ones paying the most first, but parents always before
 // their children. For each tx it also returns the list of its parents in the block (the first tx has index 1).
+// The lock-times are checked against the median time of the last blocks (BIP113), not against the new block's time.
 // Make sure to call it with locked TxMutex.
-func pickTxs(height, timestamp uint32, maxweight int, segwit bool) (res []*txpool.OneTxToSend, depends [][]uint) {
+func pickTxs(height, mediantime uint32, maxweight int, segwit bool) (res []*txpool.OneTxToSend, depends [][]uint) {
 	var weight int
 	var sigops uint64
 	picked := make(map[[32]byte]uint)
 next_tx:
 	for _, v := range txpool.GetSortedMempoolRBF() {
-		if !segwit && v.SegWit != nil || !v.IsFinal(height, timestamp) {
+		if !segwit && v.SegWit != nil || !v.IsFinal(height, mediantime) || !seqLocksOK(v) {
 			continue
 		}
 		// if it does not fit, keep on looking for smaller ones
@@ -292,12 +308,12 @@ next_tx:
 	return
 }
 
-func GetTransactions(height, timestamp uint32) (res []OneTransaction, totfees uint64) {
+func GetTransactions(height, mediantime uint32) (res []OneTransaction, totfees uint64) {
 	txpool.TxMutex.Lock()
 	defer txpool.TxMutex.Unlock()
 
 	// leave some space for the block header and the coinbase tx
-	txs, depends := pickTxs(height, timestamp, btc.MAX_BLOCK_WEIGHT-4000, DO_SEGWIT)
+	txs, depends := pickTxs(height, mediantime, btc.MAX_BLOCK_WEIGHT-4000, DO_SEGWIT)
 	res = make([]OneTransaction, len(txs))
 	for i, v := range txs {
 		res[i].Data = hex.EncodeToString(v.Raw)

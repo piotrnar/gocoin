@@ -182,6 +182,13 @@ func (c *OneConnection) ProcessGetBlockTxn(pl []byte) {
 	c.SendRawMsg("blocktxn", msg.Bytes(), c.X.AuthAckGot)
 }
 
+// fetchFullBlock must be called when we could not re-create a block from its compact version (e.g. because of two txs
+// having the same short ID). The next tick asks the peer for the regular block, as otherwise it could take a minute.
+func (c *OneConnection) fetchFullBlock() {
+	common.CountSafe("CmpctBlockFallback")
+	c.MutexSetBool(&c.X.GetBlocksDataNow, true)
+}
+
 func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 	pl := cmd.pl
 	if len(pl) < 90 {
@@ -356,6 +363,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 			if ptr != nil {
 				common.CountSafe("ShortIDSame")
 				fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "Same short ID - abort")
+				c.fetchFullBlock()
 				return
 			}
 			shortids[sid] = v.Raw
@@ -378,6 +386,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 			if ptr != nil {
 				common.CountSafe("ShortIDSame")
 				fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "Same short ID - abort")
+				c.fetchFullBlock()
 				return
 			}
 			shortids[sid] = v.Raw
@@ -441,6 +450,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 			} else {
 				// We will fetch the block again, so do not leave the corrupt data in it
 				b2g.dropBlockData(prev_block_raw)
+				c.fetchFullBlock()
 			}
 
 			//c.DoS("BadCmpctBlockA")
@@ -560,6 +570,7 @@ func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 		} else {
 			common.CountSafe("ShortIDUnknown")
 			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "blocktxn TX (short) ID unknown")
+			c.fetchFullBlock()
 			return
 		}
 	}
@@ -592,6 +603,7 @@ func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 		} else {
 			// We will fetch the block again, so do not leave the corrupt data in it
 			b2g.dropBlockData(prev_block_raw)
+			c.fetchFullBlock()
 		}
 
 		return

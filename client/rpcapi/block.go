@@ -91,15 +91,16 @@ func submitBlockInt(bl *btc.Block) (result string) {
 
 	bs.Block = bl
 
-	network.MutexRcv.Lock()
-	network.ReceivedBlocks[bs.Block.Hash.BIdx()] = &network.OneReceivedBlock{TmStart: time.Now()}
-	network.MutexRcv.Unlock()
+	if !addReceivedBlock(bl.Hash) {
+		return "duplicate"
+	}
 
 	fmt.Println("###### new block", bs.Block.Hash.String(), "len", len(bl.Raw), "######")
 	bs.Done.Add(1)
 	RpcBlocks <- bs
 	bs.Done.Wait()
 	if bs.Error != "" {
+		delReceivedBlock(bl.Hash)
 		//resp.Error = RpcError{Code: -10, Message: bs.Error}
 		idx := strings.Index(bs.Error, "- RPC_Result:")
 		if idx == -1 {
@@ -122,6 +123,25 @@ func submitBlockInt(bl *btc.Block) (result string) {
 		return
 	}
 	return
+}
+
+// addReceivedBlock returns false if we already have this block.
+func addReceivedBlock(hash *btc.Uint256) bool {
+	network.MutexRcv.Lock()
+	defer network.MutexRcv.Unlock()
+	if _, ok := network.ReceivedBlocks[hash.BIdx()]; ok {
+		return false
+	}
+	network.ReceivedBlocks[hash.BIdx()] = &network.OneReceivedBlock{TmStart: time.Now()}
+	return true
+}
+
+// delReceivedBlock must be called if the submitted block was not accepted. Otherwise we would ignore it when
+// getting it from the network, e.g. if it was only submitted too early (before its parent).
+func delReceivedBlock(hash *btc.Uint256) {
+	network.MutexRcv.Lock()
+	delete(network.ReceivedBlocks, hash.BIdx())
+	network.MutexRcv.Unlock()
 }
 
 var last_given_time, last_given_mintime uint32

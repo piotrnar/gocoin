@@ -242,6 +242,7 @@ func (c *OneConnection) ParseAddr(pl []byte) {
 					if c.Misbehave("AdrFuture", 50) {
 						break
 					}
+					continue
 				}
 				a.Time = now
 			} else if have_enough && now-a.Time >= 24*3600 {

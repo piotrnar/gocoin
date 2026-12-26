@@ -697,6 +697,8 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 			if n > 0 {
 				c.Mutex.Lock()
 				c.X.BytesReceived += uint64(n)
+				c.X.LastDataGot = time.Now() // a big message may take longer than NoDataTimeout
+				lastNetData.Store(c.X.LastDataGot.Unix())
 				c.recv.datlen += uint(n)
 				c.Mutex.Unlock()
 				if c.recv.datlen > c.recv.pl_len {
@@ -896,7 +898,7 @@ func NetCloseAll() {
 		}
 		time.Sleep(1e7)
 	}
-	for TCPServerStarted {
+	for tcpServerRunning() {
 		time.Sleep(1e7) // give one second for all the pending messages to get processed
 	}
 }

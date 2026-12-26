@@ -88,9 +88,9 @@ func (c *OneConnection) ProcessInv(pl []byte) {
 				if !blockReceived(bhash) {
 					MutexRcv.Lock()
 					if b2g, ok := BlocksToGet[bhash.BIdx()]; ok {
-						if c.Node.Height < b2g.Block.Height {
-							c.Node.Height = b2g.Block.Height
-						}
+						c.Mutex.Lock()
+						c.Node.Height = max(c.Node.Height, b2g.Block.Height)
+						c.Mutex.Unlock()
 						common.CountSafe("InvBlockFresh")
 						//fmt.Println(c.PeerAddr.Ip(), c.Node.Version, "also knows the block", b2g.Block.Height, bhash.String())
 						b2g.addFetchSource(c) // he has it, so we are allowed to fetch it from him
@@ -224,26 +224,11 @@ func (c *OneConnection) GetBlocks(pl []byte) {
 
 	var invs []*btc.Uint256 // in the order of the chain
 	common.BlockChain.BlockIndexAccess.Lock()
-	for i := range h2get {
-		bl, ok := common.BlockChain.BlockIndex[h2get[i].BIdx()]
-		if !ok || bl.Height >= last.Height {
-			continue
-		}
-		cnt := last.Height - bl.Height
-		if cnt > 500 {
-			cnt = 500
-		}
-		// go from the top down to the block from the locator, to see if it is in our main chain
-		hashes := make([]*btc.Uint256, cnt)
-		end := last
-		for ; end != nil && end.Height > bl.Height; end = end.Parent {
-			if idx := end.Height - bl.Height - 1; idx < cnt {
-				hashes[idx] = end.BlockHash
-			}
-		}
-		if end == bl { // Yes - this is the main chain
-			invs = hashes
-			break
+	active := activeChainNodes(last)
+	if from := findLocator(active, h2get); from >= 0 {
+		nodes := active[from+1:]
+		for _, n := range nodes[:min(len(nodes), 500)] {
+			invs = append(invs, n.BlockHash)
 		}
 	}
 	common.BlockChain.BlockIndexAccess.Unlock()
