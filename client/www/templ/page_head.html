@@ -10,7 +10,7 @@
 	var dark_mode
 
 	function css_filename() {
-		return "static/gocoin.css"
+		return "static/gocoin.css?v={WWW_VERSION}"
 	}
 
 	function apply_theme_attr() {
@@ -46,11 +46,12 @@
 	}
 	apply_text_size(localStorage.getItem("large_text")==="true")
 </script>
-<link rel="stylesheet" href="static/gocoin.css" type="text/css" id="loaded_css">
+<link rel="stylesheet" href="static/gocoin.css?v={WWW_VERSION}" type="text/css" id="loaded_css">
 <link rel="shortcut icon" href="static/favicon.ico" type="image/x-icon">
-<script type="text/javascript" src="static/gocoin.js"></script>
-<script type="text/javascript" src="static/spa.js"></script>
+<script type="text/javascript" src="static/gocoin.js?v={WWW_VERSION}"></script>
+<script type="text/javascript" src="static/spa.js?v={WWW_VERSION}"></script>
 <script>
+var www_version = "{WWW_VERSION}"
 /*_SESSION_ID_*/
 /*_AVERAGE_FEE_SPB_*/
 /*_SERVER_MODE_*/

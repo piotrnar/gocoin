@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,33 @@ func load_template(fn string) string {
 		return er.Error() + "\n"
 	}
 	return string(dat)
+}
+
+// www_version changes each time any of the files shared by all the pages gets modified.
+// It is a part of their URLs, so a browser never uses its old copies of them.
+// The single-page WebUI also uses it, to find out that it must reload itself after an upgrade.
+func www_version() string {
+	var newest time.Time
+	check := func(fi os.FileInfo, er error) {
+		if er == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	files, _ := os.ReadDir("www/static")
+	for _, f := range files {
+		check(f.Info())
+	}
+	check(os.Stat("www/templ/page_head.html"))
+	return strconv.FormatInt(newest.UnixNano(), 36)
+}
+
+// static_files makes the browsers ask each time whether their copy of the file is still valid.
+func static_files() http.Handler {
+	files := http.FileServer(http.Dir("www"))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	})
 }
 
 func sid(r *http.Request) string {
@@ -86,12 +114,13 @@ func write_html_head(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "<script>sid='", sessid, "';avg_fee_spb=", usif.GetAverageFee(),
 			";wallet_on=", common.Get(&common.WalletON),
 			";chain_in_sync=", common.BlockChainSynchronized.Load(),
-			";time_now=", time.Now().Unix(), ";spa_head_loaded()</script>\n")
+			";time_now=", time.Now().Unix(), ";spa_head_loaded('", www_version(), "')</script>\n")
 		return
 	}
 
 	s := load_template("page_head.html")
 	s = strings.Replace(s, "{PAGE_TITLE}", common.CFG.WebUI.Title, 1)
+	s = strings.Replace(s, "{WWW_VERSION}", www_version(), -1)
 	s = strings.Replace(s, "/*_SESSION_ID_*/", "var sid = '"+sessid+"'", 1)
 	s = strings.Replace(s, "/*_AVERAGE_FEE_SPB_*/", fmt.Sprint("var avg_fee_spb = ", usif.GetAverageFee()), 1)
 	s = strings.Replace(s, "/*_SERVER_MODE_*/", fmt.Sprint("var server_mode = ", common.CFG.WebUI.ServerMode), 1)
@@ -180,7 +209,7 @@ func p_authkey(w http.ResponseWriter, r *http.Request) {
 func ServerThread() {
 	fmt.Println("Starting WebUI at", common.CFG.WebUI.Interface)
 
-	http.Handle("/static/", http.FileServer(http.Dir("www")))
+	http.Handle("/static/", static_files())
 
 	http.HandleFunc("/", p_general)
 	http.HandleFunc("/cfg", p_cfg)

@@ -107,7 +107,12 @@ function spa_page_name(path) {
 }
 
 // called by the server, at the beginning of each page
-function spa_head_loaded() {
+function spa_head_loaded(version) {
+	if (version && version != www_version) {
+		// the node has been upgraded - the new pages may not work with the old scripts
+		location.reload()
+		return
+	}
 	set_chain_in_sync()
 	apply_wallet_on()
 }
