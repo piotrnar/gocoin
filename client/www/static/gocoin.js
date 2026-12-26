@@ -534,13 +534,14 @@ function flot_tooltip(id, x, y, contents, cls) {
 	t.id = id
 	t.className = 'flot-tip' + (cls ? ' '+cls : '')
 	t.innerHTML = contents
-	t.style.top = (y - 30) + 'px'
-	t.style.left = (x + 8) + 'px'
+	var zoom = text_zoom() // the positions are in the screen's pixels
+	t.style.top = (y - 30)/zoom + 'px'
+	t.style.left = (x + 8)/zoom + 'px'
 	document.body.appendChild(t)
 	// keep it inside the viewport
 	var r = t.getBoundingClientRect()
-	if (r.right > window.innerWidth - 8) t.style.left = (x - r.width - 8) + 'px'
-	if (r.top < 4) t.style.top = (y + 12) + 'px'
+	if (r.right > window.innerWidth - 8) t.style.left = (x - r.width - 8)/zoom + 'px'
+	if (r.top < 4) t.style.top = (y + 12)/zoom + 'px'
 }
 
 /* ---------------------------------------------------------------------------
@@ -612,6 +613,11 @@ function measure_topbar_natural_width() {
 }
 
 function sync_topbar_min_width() {
+	if (document.documentElement.getAttribute("data-text") == "large") {
+		// the menu wraps to the next line instead
+		document.documentElement.style.removeProperty('--topbar-min-width')
+		return
+	}
 	var w = measure_topbar_natural_width()
 	if (w == null) return
 	document.documentElement.style.setProperty('--topbar-min-width', Math.ceil(w) + 'px')
@@ -624,3 +630,109 @@ window.addEventListener('resize', function() {
 	clearTimeout(layout_resize_timer)
 	layout_resize_timer = setTimeout(sync_topbar_min_width, 150)
 })
+
+/* ---------------------------------------------------------------------------
+   Explanations of the abbreviations
+   <dfn data-term="spb">SPB</dfn>        - click (or tap) on it to read what it means
+   <details data-terms="spb,len">...     - gets filled with a list of the explanations (for the tables)
+   --------------------------------------------------------------------------- */
+const glossary = {
+	spb   : ["SPB", "Satoshis per byte: how much fee is paid for each (virtual) byte of a transaction. The higher it is, the sooner the transaction gets mined. One satoshi is 0.00000001 BTC."],
+	spkb  : ["SPKB", "Satoshis per 1000 bytes: the lowest fee rate that the node accepts at the moment. Divide it by 1000 to get SPB."],
+	pid   : ["PID", "Process ID: the number by which the operating system knows the running node."],
+	ecs   : ["ECs", "How many signatures the node has verified since it was started (EC stands for elliptic curve)."],
+	gcs   : ["GCs", "Garbage collections: how many times the node has cleaned up its unused memory."],
+	utxo  : ["UTXO", "Unspent transaction outputs: all the coins that exist and have not been spent yet. The node keeps the list of them in its memory."],
+	nmon  : ["Non-Monetary", "Transactions made to store some data in the blockchain (Ordinal Inscriptions, Runes), rather than to send bitcoins to someone."],
+	median: ["Median", "The middle timestamp of the last 11 blocks. Bitcoin uses it as its clock, as the time given in a single block may be wrong."],
+	authkey: ["Auth key", "The public key of your node. Give it to the owner of another Gocoin node, who puts it in their friends list, to make the two nodes trust each other."],
+
+	ping  : ["Ping", "How long the peer takes to answer, in thousandths of a second. Lower is better."],
+	in    : ["In / Out", "How much data we have received from the peer and sent to it."],
+	flags : ["Letters by the version", "What the peer is able to do. Click them, or open the legend of the node version, to see their meaning."],
+	pblk  : ["Blocks", "How many blocks the peer has recently given us, and how many it is sending us right now. An asterisk means that we are asking it for headers."],
+	ptxs  : ["Txs", "How many transactions the peer was the first to give us, during the last hour."],
+	cban  : ["Ban", "Disconnects the peer and does not let it connect again for at least a week, unless you unban it."],
+
+	totlen: ["totlen", "Total length (in bytes) of this transaction and all the ones above it."],
+	age   : ["Maturity", "How long ago the node has first seen the transaction."],
+	len   : ["Len", "Length: size of the transaction in bytes."],
+	wght  : ["Wght", "Weight: the size that counts for the limit of a block, which is 4 million. The witness data (signatures) counts for less than the rest."],
+	swc   : ["SWC", "SegWit compression: how much of the transaction is the (cheaper) witness data."],
+	inps  : ["Inps", "Number of inputs: the coins being spent. The small number in front tells how many of them are not confirmed yet."],
+	outs  : ["Outs", "Number of outputs: the new coins being created."],
+	sops  : ["SOps", "Signature operations: how much signature checking is needed. There is a limit of it for each block."],
+	rbf   : ["RBF", "Replace by fee: an asterisk means that the sender may still replace it with another one, paying a higher fee."],
+	vms   : ["ms", "How long it took to verify the transaction, in thousandths of a second."],
+	sent  : ["Sent", "How many times we have sent the transaction / to how many peers we have announced it."],
+	txext : ["Extras", "For your own transactions: the things that you can do with them. For the others: the reason why the node does not relay it (if so)."],
+
+	kwght : ["kWght", "Weight of the block, in thousands. A full block has 4000."],
+	kbytes: ["kBytes", "Size of the block, in thousands of bytes."],
+	bsops : ["SOps", "Signature operations: how much signature checking was needed for the block."],
+	bfees : ["Fees BTC", "All the fees collected by the miner of the block."],
+	bfrom : ["From", "ID of the connection that we have received the block from."],
+	bmis  : ["Mis", "Missing: how many transactions of the block we did not have yet and had to ask for."],
+	bpre  : ["Pre", "How long it took to prepare for getting the block."],
+	bdl   : ["D/L", "How long it took to download the block (or its missing transactions)."],
+	bque  : ["Que", "How long the block was waiting in the queue to be processed."],
+	bver  : ["Ver", "How long it took to verify the block and add it to the chain."],
+	bx    : ["X", "How many extra times we have received the same block."],
+
+	vers  : ["Vers", "How many different version numbers the miner has used in its blocks."],
+	mhash : ["Hash rate", "Estimated computing power of the miner, judging by the number of blocks it has found."]
+}
+
+function explain(term) {
+	var g = glossary[term]
+	if (g) gc_alert(g[1], {title:g[0]})
+}
+
+document.addEventListener('click', function(e) {
+	var el = e.target.closest ? e.target.closest('dfn[data-term]') : null
+	if (el) explain(el.getAttribute('data-term'))
+})
+document.addEventListener('keydown', function(e) {
+	if ((e.key=='Enter' || e.key==' ') && e.target.matches && e.target.matches('dfn[data-term]')) {
+		e.preventDefault()
+		explain(e.target.getAttribute('data-term'))
+	}
+})
+
+document.addEventListener('DOMContentLoaded', init_glossary)
+function init_glossary() {
+	document.querySelectorAll('dfn[data-term]').forEach(function(el) {
+		el.tabIndex = 0
+		el.setAttribute('role', 'button')
+		if (!el.title) el.title = 'Click to see what it means'
+	})
+	document.querySelectorAll('details[data-terms]').forEach(function(el) {
+		if (el.querySelector('dl')) return // already done
+		var dl = document.createElement('dl')
+		dl.className = 'glossary'
+		el.getAttribute('data-terms').split(',').forEach(function(term) {
+			dl.appendChild(document.createElement('dt')).textContent = glossary[term][0]
+			dl.appendChild(document.createElement('dd')).textContent = glossary[term][1]
+		})
+		el.appendChild(dl)
+	})
+}
+
+// html of a small button having an icon and its name
+function icon_button(img, name, title, onclick) {
+	return '<button type="button" class="act" title="'+title+'" onclick="'+onclick+'"><img '+img+' alt="">'+name+'</button>'
+}
+
+/* ---------------------------------------------------------------------------
+   Larger text (the attribute is first set in the page's head)
+   --------------------------------------------------------------------------- */
+function text_zoom() {
+	return parseFloat(getComputedStyle(document.body).zoom) || 1
+}
+
+function switch_text_size() {
+	var large = document.documentElement.getAttribute("data-text") != "large"
+	localStorage.setItem("large_text", large)
+	apply_text_size(large)
+	sync_topbar_min_width()
+}

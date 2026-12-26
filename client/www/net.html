@@ -8,8 +8,8 @@
 <div class="panel-head">
 	<h2>Bandwidth</h2>
 	<div class="stat-row">
-		<span id="bw_dl_speed_now_span"><img class="incoming"> <b id="bw_dl_speed_now"></b> KB/s</span>
-		<span id="bw_ul_speed_now_span"><img class="outgoing"> <b id="bw_ul_speed_now"></b> KB/s</span>
+		<span id="bw_dl_speed_now_span"><img class="incoming" alt=""> download <b id="bw_dl_speed_now"></b> KB/s</span>
+		<span id="bw_ul_speed_now_span"><img class="outgoing" alt=""> upload <b id="bw_ul_speed_now"></b> KB/s</span>
 	</div>
 	<div class="panel-tools">
 		<span class="muted">Resolution</span>
@@ -30,7 +30,7 @@
 <div class="panel-head">
 	<h2>Connections</h2>
 	<div class="stat-row">
-		<span><b id="out_connections"></b> <img title="outgoing" class="outgoing"> + <b id="in_connections"></b> <img title="incoming" class="incoming"></span>
+		<span><b id="out_connections"></b> outgoing <img alt="" class="outgoing"> + <b id="in_connections"></b> incoming <img alt="" class="incoming"></span>
 		<span title="Our address as seen by the network">address <b id="external_ip"></b></span>
 		<span id="get_mp_in_progress" style="display:none"><b>GetMP in progress: <span id="get_mp_conn_id"></span></b></span>
 		<span title="Listening for incoming connections">listening
@@ -60,8 +60,8 @@
 
 <div class="panel-body" style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">
 	<label class="tgl"><input type="checkbox" id="stat_freeze" onchange="freeze_stats()"><i></i> Freeze table</label>
-	<label class="tgl"><input type="checkbox" id="hide_incoming_cb" onchange="switch_hidden(this)"><i></i> Hide <img class="incoming"></label>
-	<label class="tgl"><input type="checkbox" id="hide_outgoing_cb" onchange="switch_hidden(this)"><i></i> Hide <img class="outgoing"></label>
+	<label class="tgl"><input type="checkbox" id="hide_incoming_cb" onchange="switch_hidden(this)"><i></i> Hide incoming <img class="incoming" alt=""></label>
+	<label class="tgl"><input type="checkbox" id="hide_outgoing_cb" onchange="switch_hidden(this)"><i></i> Hide outgoing <img class="outgoing" alt=""></label>
 	<span style="flex:1"></span>
 	<input type="text" id="conns_filter" placeholder="Filter by IP or version" title="Only show peers with this text in their address or user agent" oninput="show_connections()" style="width:200px" spellcheck="false">
 	<div class="chips" title="You can also click on the table's headers">
@@ -86,13 +86,19 @@
 	<th align="right" onclick="sort_conns('txs')" data-sort="txs">Txs
 	<th class="dbg" title="Bytes waiting to be sent">ToSend
 	<th class="dbg" title="Max bytes waiting to be sent">MaxSend
-	<th class="r"><img title="Refresh table" class="refresh" onclick="refresh_conns()">
+	<th class="r"><button type="button" class="act" title="Refresh the table and freeze it" onclick="refresh_conns()"><img class="refresh" alt="">Refresh</button>
 </tr>
 </table>
 </div>
 
 <div class="panel-foot">
-	<details>
+	<div class="legend">
+		<span><i style="background:var(--tint-pos);border-color:var(--pos)"></i>authorized friend</span>
+		<span><i style="background:var(--tint-info);border-color:var(--info)"></i>special (e.g. from the friends list), never dropped automatically</span>
+		<span><i style="background:var(--tint-violet);border-color:var(--violet)"></i>connected recently, so not to be dropped yet</span>
+	</div>
+	<details data-terms="ping,in,flags,pblk,ptxs,cban"><summary>What do the columns mean?</summary></details>
+	<details id="flags_legend">
 	<summary class="hand" style="color:var(--text-2)">Node version legend</summary>
 	<div class="small" style="margin-top:6px;columns:2;column-gap:24px">
 	<b>N</b> – Capable of serving the complete block chain<br>
@@ -112,8 +118,8 @@
 <a name="rawdiv"></a>
 <div id="rawdivon" class="panel" style="display:none">
 	<div class="rawtools">
-		<img title="Refresh peer info" class="refresh" onclick="refresh_raw()">
-		<img title="Hide peer info" class="del" onclick="hide_peer_info()">
+		<button type="button" class="act" title="Refresh peer info" onclick="refresh_raw()"><img class="refresh" alt="">Refresh</button>
+		<button type="button" class="act" title="Hide peer info" onclick="hide_peer_info()"><img class="del" alt="">Close</button>
 	</div>
 	<pre id="rawdiv" class="mono" style="border-radius:var(--radius)"></pre>
 </div>
@@ -439,6 +445,24 @@ function conns_to_show() {
 	return cs
 }
 
+const flag_names = {
+	N: "serves the complete block chain",
+	n: "serves only the last 288 blocks",
+	H: "wants new blocks to be announced by headers",
+	B: "supports Bloom filtering",
+	1: "supports compact blocks, version 1",
+	2: "supports compact blocks",
+	'+': "wants compact blocks sent right away (high bandwidth mode)",
+	W: "supports Segregated Witness",
+	X: "supports Xtreme Thinblocks",
+	O: "does not want transactions, only blocks",
+	E: "supports encrypted connections"
+}
+
+function explain_flags(flags) {
+	gc_alert(flags.split('').map(function(f) { return f + '  \u2013  ' + (flag_names[f] || '?') }).join('\n'), {title:"This peer..."})
+}
+
 function refreshconnections(force) {
 	if (!force && stat_freeze.checked) {
 		return
@@ -542,9 +566,9 @@ function show_connections() {
 		// direction
 		td = row.insertCell(-1)
 		if (cs[i].Incomming) {
-			td.innerHTML = "<img class=\"incoming\">"
+			td.innerHTML = '<img class="incoming" title="Incoming: the peer has connected to us" alt="incoming">'
 		} else {
-			td.innerHTML = "<img class=\"outgoing\">"
+			td.innerHTML = '<img class="outgoing" title="Outgoing: we have connected to the peer" alt="outgoing">'
 		}
 
 		// ping
@@ -600,6 +624,9 @@ function show_connections() {
 		if (cs[i].DoNotRelayTxs)  s += 'O'
 		if (cs[i].Services&0x800)  s += 'E'
 		td.innerText = s
+		td.title = "Click to see what it means"
+		td.style.cursor = 'help'
+		td.onclick = function(e) { explain_flags(e.currentTarget.innerText) }
 
 		// user agent
 		td = row.insertCell(-1)
@@ -657,18 +684,10 @@ function show_connections() {
 		var peer_ip = cs[i].PeerIp.split(':')[0]
 		td = row.insertCell(-1)
 		td.className = "r nw"
-		td.innerHTML = ' <img title="Drop this connection and ban peer" class="del" onclick="net_drop('+id+')"> ' +
-			'<img title="Connection Details" class="info" onclick="show_info('+id+')"> '
+		td.innerHTML = icon_button('class="info"', 'Details', 'Show the details of this connection', 'show_info('+id+')') +
+			icon_button('class="del"', 'Ban', 'Drop this connection and ban the peer', 'net_drop('+id+')')
 		if ( cs[i].IsGocoin && !cs[i].GetMPInProgress ) {
-			var img = document.createElement('img');
-			img.className = "request"
-			img.title = "Request missing transactions"
-			img["connid"] = id
-			img.addEventListener("click", function(e) {
-				net_getmp(e.srcElement["connid"])
-				e.stopPropagation()
-			})
-			td.insertBefore(img, td.firstChild)
+			td.innerHTML = icon_button('class="request"', 'Get TXs', 'Request missing transactions', 'net_getmp('+id+')') + td.innerHTML
 		}
 
 		if (cs[i].Authorized) {

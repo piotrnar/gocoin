@@ -24,11 +24,13 @@ switching the mempool options and the virtual console.</span>
 <hr>
 <h2>Top bar</h2>
 The bar above is present on every page.<br>
+<span class="note">Words with a <dfn data-term="spb">dotted underline</dfn> can be clicked, to read what they mean. For the tables, look for <b>What do the columns mean?</b> below them.</span><br>
 &bull; The dark pill on the right shows the height of the chain; it pulses when a new block arrives. Hover over it to see when the last block arrived.<br>
 &bull; <img src="static/chainsync.png" height="16" valign="bottom"> shows up while the chain is not in sync.
 Click on it to enter the hash of the highest block you trust - the blocks up to that one are then
 marked as trusted, so the node does not verify their signatures, which speeds the sync up considerably.<br>
 &bull; <img class="music_icon"> - beep on each new block.<br>
+&bull; <b>A<sup>+</sup></b> switches between the normal and the larger text. The browser remembers it.<br>
 &bull; The sun/moon button switches between the light and the dark theme.<br>
 &bull; Each menu item has an access key, so you can jump between the pages with <b>Alt+1</b> ... <b>Alt+9</b>.<br>
 <br>
@@ -59,7 +61,7 @@ and roughly how long it is going to take at the current speed.
 <h3>Last Block / Network / Node</h3>
 Details of the most recently accepted block, the current bandwidth and connection counters,
 your external IP, plus the node's uptime, memory usage and the state of the transaction memory pool.<br>
-Click <img class="free" valign="bottom"> to release as much memory as possible back to the system.
+Click <span class="but">Free memory</span> to release as much memory as possible back to the system.
 
 <h3>Edit config / Save config</h3>
 <span class="but">Edit config</span> opens the config file (JSON format) for editing.
@@ -95,7 +97,7 @@ which switch the format that the following change addresses get translated to in
 
 <h3>Current wallet</h3>
 The total balance and the balance of each individual address.<br>
-Click on <img class="qrcode" valign="bottom"> to see the QR code of the corresponding address.<br>
+Click on <span class="but"><img class="qrcode" valign="bottom"> QR</span> to see the QR code of the corresponding address.<br>
 Download <a>balance.zip</a> to use the current balance with gocoin's <b>wallet</b> tool.<br>
 Tick <b>Show unconfirmed</b> to also account for the wallet's transactions that are still in the memory pool.<br>
 <span class="note">If <span class="cod">MinValue</span> is set in the config file, outputs below it are not tracked
@@ -172,8 +174,8 @@ One row per peer, with its address, age, ping, traffic counters, version and the
 Tick <b>Freeze table</b> to stop it from updating while you read it, hide the incoming or the outgoing peers,
 and sort the list by speed or by age. Click on a column's header to sort by it (again to reverse the order, and once more to go back).<br>
 Type in the <b>Filter</b> box to only show the peers with the given text in their address or version.<br>
-&bull; <img class="info" valign="bottom"> shows the detailed statistics of the connection.<br>
-&bull; <img class="del" valign="bottom"> drops the connection and bans the peer.
+&bull; <span class="but"><img class="info" valign="bottom"> Details</span> shows the detailed statistics of the connection.<br>
+&bull; <span class="but"><img class="del" valign="bottom"> Ban</span> drops the connection and bans the peer.
 
 <hr>
 <a name="txs" href="/txs"><h2>Mempool</h2></a>
@@ -209,10 +211,10 @@ how many times its inv was announced.
 If a transaction was blocked from being relayed, the <b>Extras</b> column gives the reason.
 
 <h3>Own transactions</h3>
-Locally loaded transactions appear on a light-red background, at the top of the list, with three extra icons:<br>
-&bull; <img src="static/send_once.png" valign="bottom" height="16"> - broadcast to one random peer (useful for privacy purposes)<br>
-&bull; <img src="static/send.png" valign="bottom" height="16"> - broadcast to all the currently connected peers<br>
-&bull; <img class="del" valign="bottom"> - remove (unload) the transaction from the memory pool
+Locally loaded transactions appear on a light-red background, at the top of the list, with three buttons:<br>
+&bull; <span class="but"><img src="static/send_once.png" valign="bottom" height="16"> Send to one</span> - broadcast to one random peer (useful for privacy purposes)<br>
+&bull; <span class="but"><img src="static/send.png" valign="bottom" height="16"> Send to all</span> - broadcast to all the currently connected peers<br>
+&bull; <span class="but"><img class="del" valign="bottom"> Remove</span> - remove (unload) the transaction from the memory pool
 
 <h3>Loading and decoding</h3>
 <b>Upload Transaction File</b> loads a raw transaction from a file (e.g. the one signed by the <b>wallet</b> tool).<br>

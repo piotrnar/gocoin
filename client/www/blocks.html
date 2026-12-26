@@ -42,7 +42,9 @@
 </tr>
 </table>
 </div>
-<div class="panel-foot">Click a miner name to highlight all of its blocks. <img src="static/stats.png" style="vertical-align:-3px"> opens the fee distribution of a block. Click a hash to copy it.</div>
+<div class="panel-foot">Click a miner name to highlight all of its blocks. <b>Fees</b> opens the fee distribution of a block. Click a hash to copy it.
+	<details data-terms="kwght,kbytes,bsops,bfees,spb,bfrom,bmis,bpre,bdl,bque,bver,bx"><summary>What do the columns mean?</summary></details>
+</div>
 </div>
 <script>
 function switch_stats_type() {
@@ -173,11 +175,12 @@ function refreshblocks() {
 
 				//var h = cs[i].Hash
 				if (cs[i].HaveFeeStats) {
-					var img = document.createElement('img')
-					img.src = 'static/stats.png'
-					img.className = 'hand'
-					img.style.margin = '0px 0px 0px 10px'
-					img.style.verticalAlign = 'bottom'
+					var img = document.createElement('button')
+					img.type = 'button'
+					img.className = 'act'
+					img.title = 'Show the fee distribution of this block'
+					img.innerHTML = '<img src="static/stats.png" alt="">Fees'
+					img.style.marginLeft = '10px'
 					td.appendChild(img)
 					onc_stat(img, cs[i].Height, cs[i].Size, cs[i].Miner.substr(0,12))
 				}
@@ -276,7 +279,7 @@ function refreshblocks() {
 
 			if (mid!=null) {
 				for (var i=2; i<blkstab.rows.length; i++) {
-					if (blkstab.rows[i].cells[7].innerHTML==mid) {
+					if (blkstab.rows[i].cells[MINER_ID_COLUMN].innerHTML==mid) {
 						blkstab.rows[i].classList.add("own")
 					}
 				}

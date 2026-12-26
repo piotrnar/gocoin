@@ -682,21 +682,16 @@ img#tcp_server_running { content: url("server.png"); height: 16px; vertical-alig
 img.refresh            { content: url("refresh.png"); height: 16px; cursor: pointer; vertical-align: -3px; }
 img.qrcode             { content: url("qrcode.png"); height: 15px; vertical-align: -3px; }
 img.warning            { content: url("warning.png"); height: 18px; vertical-align: -4px; }
-img.sort_icon          { content: url("sort.png"); height: 16px; }
-img.nosort_icon        { content: url("nosort.png"); height: 16px; }
-img.pkgsort-off        { content: url("pkgsort-off.png"); height: 16px; }
-img.pkgsort-on         { content: url("pkgsort-on.png"); height: 16px; }
-img.free               { content: url("free.png"); height: 16px; }
 img.empty_icon         { content: url("empty.png"); height: 16px; }
 img#auto_theme_switch_img { content: url("theme-switch.png"); height: 18px; vertical-align: -4px; }
 
 /* icons are black glyphs; in dark mode invert them to white */
 html[data-theme="dark"] :is(img.export_icon, img.import_icon, img.music_icon, img.incoming, img.outgoing,
   img.info, img.del, img.request, img#tcp_server_running, img.refresh, img.qrcode, img.warning,
-  img.sort_icon, img.nosort_icon, img.pkgsort-off, img.pkgsort-on, img.free, img#auto_theme_switch_img,
+  img#auto_theme_switch_img,
   img.copyic) { filter: invert(1); }
 
-img.del:hover, img.info:hover, img.request:hover, img.refresh:hover, img.free:hover { opacity: .7; }
+img.del:hover, img.info:hover, img.request:hover, img.refresh:hover { opacity: .7; }
 img.copyic { content: url("copy.png"); height: 15px; cursor: pointer; vertical-align: -2px; opacity: .55; transition: opacity .12s; }
 img.copyic:hover { opacity: 1; }
 html[data-theme="dark"] img[src$="stats.png"], html[data-theme="dark"] img[src$="message.png"],
@@ -1023,3 +1018,50 @@ div.conhint { font-family: var(--mono); font-size: 11.5px; color: var(--text-2);
 	.topbar-in { padding: 0 14px; gap: 8px; }
 	.page { padding: 14px 12px 30px; }
 }
+
+/* --------------------------------------------------------------------------
+   Explained abbreviations, icons with names and the larger text
+   -------------------------------------------------------------------------- */
+dfn[data-term] { font-style: normal; cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
+dfn[data-term]:hover { color: var(--text); }
+dfn[data-term]:focus-visible { box-shadow: var(--focus); border-radius: 3px; outline: none; }
+
+details[data-terms] > summary { cursor: pointer; color: var(--text-2); }
+dl.glossary { margin: 8px 0 4px; display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; font-size: 13px; max-width: 900px; }
+dl.glossary dt { font-weight: 600; color: var(--text); }
+dl.glossary dd { margin: 0; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; border: 1px solid; }
+
+button.act {
+	display: inline-flex; align-items: center; gap: 4px;
+	font: inherit; font-weight: 500; color: var(--text);
+	background: transparent; border: 1px solid var(--line-2); border-radius: 5px;
+	padding: 1px 7px 1px 5px; margin-left: 4px; cursor: pointer; white-space: nowrap;
+}
+button.act:hover { background: var(--hover); }
+button.act:focus-visible { box-shadow: var(--focus); outline: none; }
+button.act img { height: 13px; vertical-align: 0; }
+
+.iconbtn.named { width: auto; padding: 0 8px; gap: 6px; font: inherit; }
+@media (max-width: 1230px) { html:not([data-text="large"]) .tb-name { display: none; } }
+
+html[data-text="large"] body { zoom: 1.25; }
+/* the charts find the mouse only when not scaled */
+html[data-text="large"] :is(.chartbox, #miners_chart) { zoom: .8; }
+html[data-text="large"] .chartbox { font-size: 17px; }
+html[data-text="large"] .chartbox :is(.flot-text, .flot-tick-label, .legend td) { font-size: 14px !important; }
+html[data-text="large"] .topbar-in { height: auto; flex-wrap: wrap; row-gap: 0; }
+html[data-text="large"] nav.nav { flex-wrap: wrap; height: auto; }
+html[data-text="large"] a.topmenu { height: 44px; }
+html[data-text="large"] nav.nav, html[data-text="large"] .topbar-right { flex: 0 1 auto; }
+/* vh and vw do not know about zoom */
+html[data-text="large"] div.white_content { width: min(960px, 75vw); max-height: 70vh; }
+html[data-text="large"] div.white_content.narrow { width: min(520px, 75vw); }
+html[data-text="large"] div.white_content.wide { width: min(1100px, 76vw); }
+html[data-text="large"] { --text-2: #465061; --text-3: #5b6675; }
+html[data-theme="dark"][data-text="large"] { --text-2: #b9c3d2; --text-3: #9aa6b8; }
+
+/* keep the buttons visible, when the table does not fit in the window */
+table.netcons :is(td, th):last-child { position: sticky; right: 0; background: var(--surface); }

@@ -52,8 +52,10 @@ function remove_comment_from_label(lab) {
 }
 
 function add_address_and_icons(td, adr, lab) {
-	var qrc = document.createElement("img")
-	qrc.className = 'hand qrcode'
+	var qrc = document.createElement("button")
+	qrc.type = 'button'
+	qrc.className = 'act'
+	qrc.innerHTML = '<img class="qrcode" alt="">QR'
 	qrc.title = "Show QR code"
 	qrc["qr_addr"] = adr
 	qrc["qr_label"] = lab
@@ -217,7 +219,7 @@ function fetch_wallet_balance(name) {
 					}
 					totouts += rec.OutCnt
 				} else {
-					td.innerHTML = '<img class="del" title="Remove this unused address from the wallet" onclick="setunused('+idxx+')">'
+					td.innerHTML = icon_button('class="del"', 'Remove', 'Remove this unused address from the wallet', 'setunused('+idxx+')')
 				}
 
 				totvalin += rec.PendingValue

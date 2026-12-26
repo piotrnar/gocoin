@@ -23,7 +23,7 @@
 		<div class="stat-row" style="margin-right:6px">
 			average
 			<span title="Mining hash rate">hash rate <a href="https://www.blockchain.com/explorer/charts/hash-rate" target="_blank"><b id="si_network_hashrate"></b></a></span>
-			<span title="Average transaction fee">fee <a href="https://mempool.space/" target="_blank"><b id="si_avg_fee_spb"></b> SPB</a></span>
+			<span title="Average transaction fee">fee <a href="https://mempool.space/" target="_blank"><b id="si_avg_fee_spb"></b></a> <dfn data-term="spb">SPB</dfn></span>
 			<span title="Average block size">block <a href="https://www.blockchain.com/explorer/charts/avg-block-size" target="_blank" id="si_avg_block_size"></a></span>
 		</div>
 		<input style="display:none" type="file" id="import_file" accept=".json">
@@ -37,7 +37,7 @@
 </div>
 <div class="panel-body">
 	<div class="chips" style="margin-bottom:10px">
-		<label class="chip"><input type="radio" name="chart_type" id="chart_type_spb" onchange="draw_chart()"><span>Average SPB</span></label>
+		<label class="chip"><input type="radio" name="chart_type" id="chart_type_spb" onchange="draw_chart()"><span>Average fee (SPB)</span></label>
 		<label class="chip"><input type="radio" name="chart_type" id="chart_type_siz" onchange="draw_chart()"><span>Block size KB</span></label>
 		<label class="chip"><input type="radio" name="chart_type" id="chart_type_txs" onchange="draw_chart()"><span>Transactions</span></label>
 		<label class="chip"><input type="radio" name="chart_type" id="chart_type_wgt" onchange="draw_chart()"><span>Weight</span></label>
@@ -64,7 +64,7 @@
 		<span class="k">Version</span><span class="v mono"><b id="last_block_version"></b></span>
 		<span class="k">Difficulty</span><span class="v"><b id="last_block_difficulty"></b></span>
 		<span class="k">Timestamp</span><span class="v nw"><b id="last_block_timestamp"></b></span>
-		<span class="k">Median</span><span class="v nw"><b id="last_block_median"></b></span>
+		<span class="k"><dfn data-term="median">Median</dfn></span><span class="v nw"><b id="last_block_median"></b></span>
 	</div>
 </div>
 </div>
@@ -76,15 +76,15 @@
 	<div class="kv">
 		<span class="k">Connections</span>
 		<span class="v"><b id="bw_open_conns_total"></b>
-			<span class="sep">·</span><img title="outgoing" class="outgoing"> <b id="bw_open_conns_out"></b>
-			<span class="sep">·</span><img title="incoming" class="incoming"> <b id="bw_open_conns_in"></b></span>
+			<span class="sep">·</span><img alt="" class="outgoing"> <b id="bw_open_conns_out"></b> outgoing
+			<span class="sep">·</span><img alt="" class="incoming"> <b id="bw_open_conns_in"></b> incoming</span>
 		<span class="k">Downloading</span>
 		<span class="v"><b id="bw_dl_speed_now"></b> KB/s <span class="muted">(max <b id="bw_dl_speed_max"></b> KB/s, total <b id="bw_dl_total"></b>)</span></span>
 		<span class="k">Uploading</span>
 		<span class="v"><b id="bw_ul_speed_now"></b> KB/s <span class="muted">(max <b id="bw_ul_speed_max"></b> KB/s, total <b id="bw_ul_total"></b>)</span></span>
 		<span class="k">External IP</span>
 		<span class="v"><b id="external_ip0"></b> <span id="external_others" class="muted small"></span></span>
-		<span class="k" title="Public Authorization Key">Auth key</span>
+		<span class="k"><dfn data-term="authkey">Auth key</dfn></span>
 		<span class="v hash small"><b id="pub_auth_key"></b></span>
 	</div>
 </div>
@@ -94,8 +94,8 @@
 <div class="panel-head">
 	<h2>Node</h2>
 	<div class="panel-tools">
-		<span class="muted">PID</span> <b id="process_pid" style="color:var(--text);font-weight:700">???</b>
-		<img id="el_free_mem" class="free hand" style="display:none" onclick="freemem()" title="Free all possible memory">
+		<dfn data-term="pid" class="muted">PID</dfn> <b id="process_pid" style="color:var(--text);font-weight:700">???</b>
+		<button type="button" id="el_free_mem" class="act" style="display:none" onclick="freemem()" title="Free all possible memory">Free memory</button>
 	</div>
 </div>
 <div class="panel-body">
@@ -103,23 +103,25 @@
 		<span class="k">Uptime</span>
 		<span class="v"><b id="si_node_uptime"></b>
 			<span class="sep">·</span><b title="Known peers" id="si_known_peers"></b> peers
-			<span class="sep">·</span><b title="ECDSA verify operations" id="si_ecdsa_verify_cnt"></b> ECs</span>
+			<span class="sep">·</span><b title="ECDSA verify operations" id="si_ecdsa_verify_cnt"></b> <dfn data-term="ecs">ECs</dfn></span>
 		<span class="k">Memory MB</span>
 		<span class="v"><b title="Native Go heap" id="si_heap_size"></b> + <b title="UTXO records" id="si_qdb_extramem"></b>
 			<span class="muted">(<b title="Native Go + UTXO" id="si_total_mem"></b> / <b title="Heap sys mem" id="si_heapsys_mem"></b>)</span>
-			<span class="sep">·</span><b id="si_gcs_data">0</b></span>
+			<span class="sep">·</span><b id="si_gcs_data">0</b> <dfn data-term="gcs">GCs</dfn></span>
 		<span class="k">Mempool</span>
-		<span class="v"><b title="Accepted" id="ts_t2s_size"></b>
-			<span class="sep">·</span><b title="Rejected" id="ts_tre_size"></b>
-			<span class="sep">·</span><b title="UTXOs spent in memory" id="outspent"></b>
-			<span class="sep">·</span><b title="Minimum SPB" id="min_spb"></b> spb
-			<span style="float:right"><img id="packaging_icon" class="empty_icon"> <img id="sorting_icon" class="empty_icon"></span></span>
+		<span class="v"><b id="ts_t2s_size"></b> accepted
+			<span class="sep">·</span><b id="ts_tre_size"></b> rejected
+			<span class="sep">·</span><b id="outspent"></b> spent <dfn data-term="utxo">UTXOs</dfn></span>
+		<span class="k">Lowest fee</span>
+		<span class="v"><b id="min_spb"></b> <dfn data-term="spb">SPB</dfn>
+			<span class="sep">·</span>sorting by fee: <b id="sorting_state"></b>
+			<span class="sep">·</span>fee packages: <b id="packaging_state"></b></span>
 		<span class="k">Pending</span>
 		<span class="v"><b id="si_net_tx_qsize"></b> txs,
 			<b id="si_net_block_qsize"></b> blocks,
 			<b id="si_blocks_cached"></b> <span id="si_blocks_cached_label"></span>,
 			<b id="si_blocks_to_get"></b> to get
-			<img id="si_saving" src="static/saving.png" style="float:right;display:none" title="Saving UTXO.db in progress"></span>
+			<span id="si_saving" style="display:none"><span class="sep">·</span>saving <dfn data-term="utxo">UTXO</dfn> to disk</span></span>
 	</div>
 
 	<div id="showcfg" style="display:none;margin-top:14px">
@@ -433,7 +435,7 @@ function refreshsysinfo() {
 			si_total_mem.innerText = ((si.Heap_size+si.Qdb_extramem)/0x100000).toFixed(0)
 			si_heapsys_mem.innerText = (si.Heap_sysmem/0x100000).toFixed(0)
 
-			si_gcs_data.innerText = si.GC_Num + ' GCs'
+			si_gcs_data.innerText = si.GC_Num
 			var gctot = ''
 			if (si.GC_Total > 60*1e9) {
 				gctot = (si.GC_Total/(60*1e9)).toFixed(2) + 'min'
@@ -553,22 +555,13 @@ function refreshtxstat() {
 			ts_tre_size.title = ts.tre_cnt + ' txs rejected'
 			min_spb.innerText = (ts.min_fee_per_kb/1000.0).toFixed(1)
 			if (ts.sorting_disabled) {
-				sorting_icon.className = "empty_icon"
-				sorting_icon.title = "Auto sorting disabled"
+				sorting_state.innerText = "off"
 			} else if (ts.sorting_list_dirty) {
-				sorting_icon.className = "nosort_icon"
-				sorting_icon.title = "Auto sorting suspended"
+				sorting_state.innerText = "paused"
 			} else {
-				sorting_icon.className = "sort_icon"
-				sorting_icon.title = "Auto sorting in progress"
+				sorting_state.innerText = "on"
 			}
-			if (ts.fee_packages_dirty) {
-				packaging_icon.className = "pkgsort-off"
-				packaging_icon.title = "Auto fee packaging suspended"
-			} else {
-				packaging_icon.className = "pkgsort-on"
-				packaging_icon.title = "Auto fee packaging in progress"
-			}
+			packaging_state.innerText = ts.fee_packages_dirty ? "paused" : "on"
 
 		} catch(e) {
 			console.log(e)

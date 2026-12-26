@@ -248,6 +248,9 @@ function fetch_wallet_balance(name) {
 					var img = document.createElement("img")
 					img.src = "static/message.png"
 					img.title = outs[i].msg.substr(0,2)=='j0' ? ('*'+outs[i].msg.substr(2)) : outs[i].msg
+					img.alt = 'message'
+					img.className = 'hand'
+					img.onclick = function() { gc_alert(this.title, {title:"Message"}) }
 					td.appendChild(img)
 				}
 

@@ -210,6 +210,7 @@ function spa_render(html, path, push) {
 			try { fns[i].call(document, new Event("DOMContentLoaded")) } catch (e) { console.log(e) }
 		}
 		if (typeof observe_chartboxes == "function") observe_chartboxes()
+		init_glossary()
 		spa_scroll(location.hash)
 		refreshblock_now() // the page most likely waits for a "lastblock" event
 	})

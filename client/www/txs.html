@@ -42,11 +42,11 @@
 		<span class="v"><b id="ts_t2s_size_mb"></b> MB in <b id="ts_t2s_cnt"></b> txs <span class="muted">(avg <b id="ts_t2s_avg"></b> B/tx)</span></span>
 		<span class="k">Weight</span>
 		<span class="v"><b id="ts_t2s_weight"></b> <span class="muted">≈ <b id="ts_t2s_blks"></b> blocks</span></span>
-		<span class="k">UTXOs spent in mem</span>
+		<span class="k"><dfn data-term="utxo">UTXOs</dfn> spent in mem</span>
 		<span class="v"><b id="outspent"></b> <span class="muted">(avg <b id="avg_outsper_tx"></b> per tx)</span></span>
 		<span class="k">Being processed</span>
 		<span class="v">pending <b id="ts_ptr1_cnt"></b> <span class="sep">·</span> network <b id="ts_ptr2_cnt"></b>
-			<span class="sep">·</span><span class="muted"><b id="min_spb"></b> / <b id="cur_fee_spkb" title="Current fee SPKB"></b> SPKB</span></span>
+			<span class="sep">·</span><span class="muted"><b id="min_spb"></b> / <b id="cur_fee_spkb" title="Current fee SPKB"></b> <dfn data-term="spkb">SPKB</dfn></span></span>
 		<span class="k">Fees in 1st block</span>
 		<span class="v"><b id="fees_from_first_block">...</b> BTC</span>
 		<span class="kv-full" style="display:flex;gap:6px;flex-wrap:nowrap;white-space:nowrap">
@@ -108,7 +108,7 @@
 			<option value="fee">fee amount</option>
 			<option value="ops">sigops count</option>
 			<option value="spb" selected>fee per byte</option>
-			<option value="rbf">RBF first</option>
+			<option value="rbf">replaceable (RBF) first</option>
 			<option value="ver">verify time</option>
 		</select>
 		<label class="tgl"><input id="mp_show_sort_desc" type="checkbox" checked="checked"><i></i> descending</label>
@@ -161,7 +161,9 @@
 		<th onclick="sorttab('txw4i', 4)" width="60" align="right">Age
 </table>
 </div>
-<div class="panel-foot">Click a transaction ID to decode it. Click a column header to sort.</div>
+<div class="panel-foot">Click a transaction ID to decode it. Click a column header to sort.
+	<details data-terms="totlen,age,len,wght,swc,inps,outs,spb,sops,rbf,vms,sent,txext"><summary>What do the columns mean?</summary></details>
+</div>
 </div>
 
 <script>
@@ -563,11 +565,9 @@ function show_txs2s(extrapar) {
 				c.align='right'
 				c.setAttribute('nowrap', 'nowrap')
 				if (own) {
-                    c.innerHTML = '<img style="cursor:pointer" title="Send this TX to one random peer" onclick="send1tx_click(\''+txid+'\')" src="static/send_once.png">'
-					c.innerHTML += '&nbsp;'
-                    c.innerHTML += '<img style="cursor:pointer" title="Broadcast this TX" onclick="sendtx_click(\''+txid+'\')" src="static/send.png">'
-					c.innerHTML += '&nbsp;'
-                    c.innerHTML += '<img title="Remove this TX" onclick="deltx_click(\''+txid+'\')" class="del">'
+					c.innerHTML = icon_button('src="static/send_once.png"', 'Send to one', 'Send this TX to one random peer', "send1tx_click('"+txid+"')") +
+						icon_button('src="static/send.png"', 'Send to all', 'Broadcast this TX', "sendtx_click('"+txid+"')") +
+						icon_button('class="del"', 'Remove', 'Remove this TX', "deltx_click('"+txid+"')")
 				} else {
 					c.innerHTML = xval(txs[i], 'blocked')
 				}
