@@ -51,7 +51,7 @@
 * Client/WebUI/Blocks: the blocks of the selected miner stay highlighted after a new block arrives
 * Client/TextUI: command "u" (UTXO statistics) is about 6-8 times faster, also when the records are compressed
 * Client/WebUI: after an upgrade of the node, the web browsers no longer keep using the old scripts (from their cache, or in a page that was left open), which could make the new pages not work, e.g. show no connections
-* Client/WebUI/Network: the Refresh button is now above the table of connections, next to the "Freeze table" switch, and has the size of the other buttons; the last cell of the table's header has the same colour as the rest of it
+* Client/WebUI/Network: the Refresh button is now above the table of connections, next to the "Freeze table" switch, and has the size of the other buttons; the last cell of the table's header has the same colour as the rest of it, and the colour of a peer (e.g. special or connected recently) covers its entire row, including the last column; "Sort by speed" and "Sort by age" are not highlighted when the table is sorted by a column, and clicking on them always brings their order back (the highlighted one did nothing)
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

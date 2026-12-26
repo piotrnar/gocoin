@@ -637,12 +637,12 @@ window.addEventListener('resize', function() {
    <details data-terms="spb,len">...     - gets filled with a list of the explanations (for the tables)
    --------------------------------------------------------------------------- */
 const glossary = {
-	spb   : ["SPB", "Satoshis per byte: how much fee is paid for each (virtual) byte of a transaction. The higher it is, the sooner the transaction gets mined. One satoshi is 0.00000001 BTC."],
+	spb   : ["SPB", "Satoshis per byte: the lowest fee rate that the node accepts at the moment. One satoshi is 0.00000001 BTC."],
 	spkb  : ["SPKB", "Satoshis per 1000 bytes: the lowest fee rate that the node accepts at the moment. Divide it by 1000 to get SPB."],
 	pid   : ["PID", "Process ID: the number by which the operating system knows the running node."],
 	ecs   : ["ECs", "How many signatures the node has verified since it was started (EC stands for elliptic curve)."],
 	gcs   : ["GCs", "Garbage collections: how many times the node has cleaned up its unused memory."],
-	utxo  : ["UTXO", "Unspent transaction outputs: all the coins that exist and have not been spent yet. The node keeps the list of them in its memory."],
+	utxo  : ["UTXO", "Unspent transaction outputs: all the coins records that exist and have not been spent yet. The node keeps the list of them in its memory."],
 	nmon  : ["Non-Monetary", "Transactions made to store some data in the blockchain (Ordinal Inscriptions, Runes), rather than to send bitcoins to someone."],
 	median: ["Median", "The middle timestamp of the last 11 blocks. Bitcoin uses it as its clock, as the time given in a single block may be wrong."],
 	authkey: ["Auth key", "The public key of your node. Give it to the owner of another Gocoin node, who puts it in their friends list, to make the two nodes trust each other."],

@@ -83,7 +83,7 @@
 	<th width="60" align="right" onclick="sort_conns('in')" data-sort="in">In
 	<th width="60" align="right" onclick="sort_conns('out')" data-sort="out">Out
 	<th colspan="3" align="center" onclick="sort_conns('ver')" data-sort="ver">Node version</th>
-	<th width="60" colspan="2" title="Received / In Progress" align="right" onclick="sort_conns('blk')" data-sort="blk">Blocks
+	<th width="60" colspan="2" title="Received / In Progress" align="center" onclick="sort_conns('blk')" data-sort="blk">Blocks
 	<th align="right" onclick="sort_conns('txs')" data-sort="txs">Txs
 	<th class="dbg" title="Bytes waiting to be sent">ToSend
 	<th class="dbg" title="Max bytes waiting to be sent">MaxSend
@@ -429,7 +429,15 @@ function sort_conns(col) {
 	} else {
 		conns_sort = ''
 	}
+	show_order_type()
 	show_connections()
+}
+
+// highlight the button with the default order, but none of them when sorting by a column
+function show_order_type() {
+	var id_order = localStorage.getItem("net_order")=="id"
+	net_list_order_id.checked = conns_sort=='' && id_order
+	net_list_order_sp.checked = conns_sort=='' && !id_order
 }
 
 function conns_to_show() {
@@ -861,9 +869,7 @@ function switch_order_type() {
 	show_connections()
 }
 function remember_info_setting() {
-	var mod = localStorage.getItem("net_order")
-	if ((mod+'').length!=2) mod = "sp"
-	document.getElementById('net_list_order_'+mod).checked = true
+	show_order_type()
 
 	// bw chart resolution:
 	var seconds = localStorage.getItem("net_bw_seconds")
