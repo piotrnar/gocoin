@@ -99,7 +99,7 @@ var (
 	NewUtxoRecOwn func([]byte, *UtxoRec, *NewUtxoOutAllocCbs)      = NewUtxoRecOwnU
 	OneUtxoRec    func([]byte, uint32, *btc.TxOut) bool            = OneUtxoRecU
 	Serialize     func(rec *UtxoRec, use_buf []byte) (buf *[]byte) = SerializeU
-	nextOut       func([]byte, int) (uint32, []byte, int)          = nextOutU
+	nextOut       func([]byte, int) (uint32, uint64, []byte, int)  = nextOutU
 )
 
 // removeOuts returns a copy of the given serialized record, but without the outputs marked
@@ -120,7 +120,7 @@ func removeOuts(dat []byte, outs []bool) (res *[]byte) {
 	le := hdr_len
 	chunks = append(chunks, [2]int{0, off})
 	for off < len(dat) {
-		vout, scr, next := nextOut(dat, off)
+		vout, _, scr, next := nextOut(dat, off)
 		if int(vout) >= len(outs) || !outs[vout] && !(UTXO_PURGE_UNSPENDABLE && script.IsUnspendable(scr)) {
 			le += next - off
 			if last := &chunks[len(chunks)-1]; last[1] == off {

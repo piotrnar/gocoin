@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,5 +249,39 @@ func TestUndoAfterReorgAndCrash(t *testing.T) {
 	commit(db, 12, 0x12, 0, 20)
 	if files, _ := os.ReadDir(db.dir_undo); len(files) != 2 || files[0].Name() != "1" || files[1].Name() != "12" {
 		t.Error("old undo files not removed:", files)
+	}
+}
+
+func TestUTXOStats(t *testing.T) {
+	ser, own, one, next := Serialize, NewUtxoRecOwn, OneUtxoRec, nextOut
+	defer func() { Serialize, NewUtxoRecOwn, OneUtxoRec, nextOut = ser, own, one, next }()
+
+	p2pkh := append(append([]byte{0x76, 0xa9, 20}, make([]byte, 20)...), 0x88, 0xac)
+	for _, compressed := range []bool{false, true} {
+		db := NewUnspentDb(&NewUnspentOpts{Dir: t.TempDir() + string(os.PathSeparator), Rescan: true, CompressRecords: compressed})
+		if compressed {
+			Serialize, NewUtxoRecOwn, OneUtxoRec, nextOut = SerializeC, NewUtxoRecOwnC, OneUtxoRecC, nextOutC
+		} else {
+			Serialize, NewUtxoRecOwn, OneUtxoRec, nextOut = SerializeU, NewUtxoRecOwnU, OneUtxoRecU, nextOutU
+		}
+		db.ComprssedUTXO = compressed
+		for i, outs := range [][]*UtxoTxOut{
+			{{Value: 5e8, PKScr: p2pkh}, nil, {Value: 123456789, PKScr: []byte{0x51}}}, // coinbase
+			{nil, {Value: 1, PKScr: p2pkh}, {Value: 1000, PKScr: make([]byte, 300)}, {PKScr: []byte{0x6a, 1, 2}}},
+			{{Value: 7, PKScr: append([]byte{0x6a}, make([]byte, 2039)...)}}, // nothing to spend
+		} {
+			rec := &UtxoRec{TxID: [32]byte{byte(i)}, InBlock: 100000, Coinbase: i == 0, Outs: outs}
+			db.HashMap[i][UtxoKeyType(rec.TxID[:])] = Serialize(rec, nil)
+		}
+		db.LastBlockHash = make([]byte, 32)
+		s := db.UTXOStats()
+		for _, exp := range []string{
+			"UNSPENT: 6.23457797 BTC in 6 outs from 3 txs. 6.23456789 BTC in coinbase.\n",
+			"Unspendable Outputs: 2 (2KB)  txs:1 ",
+		} {
+			if !strings.Contains(s, exp) {
+				t.Errorf("compressed: %t - expected %q in:\n%s", compressed, exp, s)
+			}
+		}
 	}
 }

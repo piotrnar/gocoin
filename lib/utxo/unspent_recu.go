@@ -159,12 +159,12 @@ func SerializeU(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
 
 // nextOutU decodes the output at the given offset of a serialized record.
 // Returns also the offset of the next one.
-func nextOutU(dat []byte, off int) (vout uint32, script []byte, next int) {
+func nextOutU(dat []byte, off int) (vout uint32, value uint64, script []byte, next int) {
 	idx, n := btc.VULe(dat[off:])
 	off += n
-	_, n = btc.VULe(dat[off:]) // value
+	value, n = btc.VULe(dat[off:])
 	off += n
 	le, n := btc.VLen(dat[off:])
 	off += n
-	return uint32(idx), dat[off : off+le], off + le
+	return uint32(idx), value, dat[off : off+le], off + le
 }

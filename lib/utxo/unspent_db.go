@@ -1005,84 +1005,85 @@ func (db *UnspentDB) abortWriting() {
 }
 
 func (db *UnspentDB) UTXOStats() string {
-	var outcnt, sum, sumcb, lele uint64
-	var filesize, unspendable, unspendable_recs, unspendable_bytes uint64
+	type counters struct {
+		recs, outs, sum, sumcb, filesize                 uint64
+		unspendable, unspendable_recs, unspendable_bytes uint64
+	}
+	var total counters
+	var mutex sync.Mutex
+	var wg sync.WaitGroup
 	o := new(bytes.Buffer)
 
-	filesize = 8 + 32 + 8 // UTXO.db: block_no + block_hash + rec_cnt
+	total.filesize = 8 + 32 + 8 // UTXO.db: block_no + block_hash + rec_cnt
 
-	var wg sync.WaitGroup
 	for _i := range db.HashMap {
 		wg.Add(1)
 		go func(_i int) {
-			var (
-				sta_rec  UtxoRec
-				rec_outs = make([]*UtxoTxOut, MAX_OUTS_SEEN)
-				rec_pool = make([]UtxoTxOut, MAX_OUTS_SEEN)
-				rec_idx  int
-				sta_cbs  = NewUtxoOutAllocCbs{
-					OutsList: func(cnt int) (res []*UtxoTxOut) {
-						if len(rec_outs) < cnt {
-							fmt.Println("utxo.MAX_OUTS_SEEN", len(rec_outs), "->", cnt)
-							rec_outs = make([]*UtxoTxOut, cnt)
-							rec_pool = make([]UtxoTxOut, cnt)
-						}
-						rec_idx = 0
-						res = rec_outs[:cnt]
-						for i := range res {
-							res[i] = nil
-						}
-						return
-					},
-					OneOut: func() (res *UtxoTxOut) {
-						res = &rec_pool[rec_idx]
-						rec_idx++
-						return
-					},
-				}
-			)
-			rec := &sta_rec
+			defer wg.Done()
+			// Count in local variables, as sharing them between the goroutines is very slow
+			var cnt counters
 			db.MapMutex[_i].RLock()
-			atomic.AddUint64(&lele, uint64(len(db.HashMap[_i])))
+			cnt.recs = uint64(len(db.HashMap[_i]))
 			for _, v := range db.HashMap[_i] {
-				reclen := uint64(len(*v))
-				atomic.AddUint64(&filesize, uint64(btc.VLenSize(reclen))+reclen)
-				NewUtxoRecOwn(*v, rec, &sta_cbs)
+				dat := *v
+				cnt.filesize += uint64(btc.VLenSize(uint64(len(dat))) + len(dat))
+
+				// Work on the serialized data, which is much faster than decoding the entire record
+				off := 32
+				_, n := btc.VULe(dat[off:]) // block height
+				off += n
+				u64, n := btc.VULe(dat[off:]) // number of outputs and the coinbase flag
+				off += n
+				coinbase := (u64 & 1) != 0
+
 				var spendable_found bool
-				for _, r := range rec.Outs {
-					if r != nil {
-						atomic.AddUint64(&outcnt, 1)
-						atomic.AddUint64(&sum, r.Value)
-						if rec.Coinbase {
-							atomic.AddUint64(&sumcb, r.Value)
-						}
-						if script.IsUnspendable(r.PKScr) {
-							atomic.AddUint64(&unspendable, 1)
-							atomic.AddUint64(&unspendable_bytes, uint64(8+len(r.PKScr)))
-						} else {
-							spendable_found = true
-						}
+				for off < len(dat) {
+					_, value, scr, next := nextOut(dat, off)
+					off = next
+					if db.ComprssedUTXO {
+						value = btc.DecompressAmount(value)
+					}
+					cnt.outs++
+					cnt.sum += value
+					if coinbase {
+						cnt.sumcb += value
+					}
+					if script.IsUnspendable(scr) {
+						cnt.unspendable++
+						cnt.unspendable_bytes += uint64(8 + len(scr))
+					} else {
+						spendable_found = true
 					}
 				}
 				if !spendable_found {
-					atomic.AddUint64(&unspendable_recs, 1)
+					cnt.unspendable_recs++
 				}
 			}
 			db.MapMutex[_i].RUnlock()
-			wg.Done()
+
+			mutex.Lock()
+			total.recs += cnt.recs
+			total.outs += cnt.outs
+			total.sum += cnt.sum
+			total.sumcb += cnt.sumcb
+			total.filesize += cnt.filesize
+			total.unspendable += cnt.unspendable
+			total.unspendable_recs += cnt.unspendable_recs
+			total.unspendable_bytes += cnt.unspendable_bytes
+			mutex.Unlock()
 		}(_i)
 	}
 	wg.Wait()
 
 	fmt.Fprintf(o, "UNSPENT: %.8f BTC in %d outs from %d txs. %.8f BTC in coinbase.\n",
-		float64(sum)/1e8, outcnt, lele, float64(sumcb)/1e8)
+		float64(total.sum)/1e8, total.outs, total.recs, float64(total.sumcb)/1e8)
 	fmt.Fprintf(o, " MaxTxOutCnt: %d  DirtyDB: %t  Writing: %t  Abort: %t  Compressed: %t\n",
 		len(rec_outs), db.DirtyDB.Get(), db.WritingInProgress.Get(), len(db.abortwritingnow) > 0,
 		db.ComprssedUTXO)
 	fmt.Fprintf(o, " Last Block : %s @ %d\n", btc.NewUint256(db.LastBlockHash).String(),
 		db.LastBlockHeight)
 	fmt.Fprintf(o, " Unspendable Outputs: %d (%dKB)  txs:%d    UTXO.db file size: %d (%d)\n",
-		unspendable, unspendable_bytes>>10, unspendable_recs, filesize, db.dataSize.Load())
+		total.unspendable, total.unspendable_bytes>>10, total.unspendable_recs, total.filesize, db.dataSize.Load())
 
 	return o.String()
 }
