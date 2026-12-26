@@ -36,6 +36,12 @@
 * Lib/Utxo: undoing a block no longer leaks the memory of the removed and replaced records, nor spoils the shown size of the UTXO data (also after "purge")
 * Lib/chain: a block that cannot be decompressed (a corrupt file) is reported as an error each time, instead of being returned as empty when asked for again
 * Lib/Utxo: a node that was not closed properly (e.g. a power cut) could be unable to start anymore, without rebuilding the UTXO database, if the block at which UTXO.db had been saved was replaced by another one (a reorg) shortly before - the data needed to undo such a block is no longer overwritten; if a block cannot be undone, the error now says how to fix it
+* Client/Net: when a peer responds that it does not have the transaction we asked for ("notfound"), another peer that has announced it is asked right away, instead of after 10 seconds
+* Client/PeersDB: a peer that has connected to us is no longer stored as one that we can connect to (at the default port), before we manage to do it - such addresses were being shared with other nodes and taking the place of the working ones when choosing who to connect to
+* Client/WebUI, Client/RPC: an error is shown if the server cannot be started (e.g. the TCP port is taken), instead of it being silently not available
+* Client/RPC: "submitblock" returns null (not an empty string) for an accepted block, as BIP22 says, and incorrect or too short block data gives a proper error, instead of no response
+* Client/Net: peers can no longer find out what is in our mempool by asking for transactions - they only get the ones that we have announced to them (and their unconfirmed parents), while any other requests are ignored, without responding "notfound"; before, anyone knowing the ID could even get a transaction loaded locally that has not been broadcast yet
+* Client/Net: a transaction broadcast by the user, but not routed automatically (e.g. because of its unconfirmed parents or a low fee), is now sent to the peers that ask for it, after being announced to them
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

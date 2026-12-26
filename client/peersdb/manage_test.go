@@ -214,3 +214,22 @@ func TestSeedsQueryDue(t *testing.T) {
 		t.Error("seeds queried", cnt, "times in 24 hours")
 	}
 }
+
+// A peer that has connected to us must not be taken for one that we can connect to.
+func TestAliveIncoming(t *testing.T) {
+	openTestDB(t)
+	p := NewPeer(nil)
+	p.Ip4, p.Port, p.Services = [4]byte{1, 2, 0, 1}, 8333, 9
+	p.AliveIncoming()
+	if alive, untried := toTry(); len(alive) != 0 || len(untried) != 1 {
+		t.Fatal("unknown peer:", len(alive), len(untried))
+	}
+
+	// if we know him, only the time gets updated
+	p = addTestPeer(2, true, time.Hour)
+	p.FailCount, p.LastTry, p.lastSaved = 2, 1000, 0
+	p.AliveIncoming()
+	if p = p.Reload(); !p.SeenAlive || p.FailCount != 2 || time.Now().Unix()-int64(p.Time) > 5 {
+		t.Error("known peer:", p.String())
+	}
+}

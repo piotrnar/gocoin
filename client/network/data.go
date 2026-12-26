@@ -45,14 +45,6 @@ func (c *OneConnection) ProcessGetData(pl []byte) {
 func (c *OneConnection) processGetData(b *bytes.Reader) {
 	var typ uint32
 	var h [36]byte
-	var notfound []byte // the txs that we were asked for, but do not have
-	defer func() {
-		if cnt := len(notfound) / 36; cnt > 0 {
-			var b [9]byte
-			c.SendRawMsg("notfound", append(b[:btc.PutVlen(b[:], cnt)], notfound...), false)
-			common.CountSafeAdd("GetdataTxNotFound", uint64(cnt))
-		}
-	}()
 	for b.Len() > 0 {
 		if c.SendingPaused() {
 			// note that this function should not be called when c.unfinished_getdata is not nil
@@ -66,9 +58,11 @@ func (c *OneConnection) processGetData(b *bytes.Reader) {
 		b.Read(h[:])
 
 		typ = binary.LittleEndian.Uint32(h[:4])
-		c.Mutex.Lock()
-		c.InvStore(typ, h[4:36])
-		c.Mutex.Unlock()
+		if typ != MSG_TX && typ != MSG_WITNESS_TX && typ != MSG_WTX { // asking for a tx must not stop us from announcing it later
+			c.Mutex.Lock()
+			c.InvStore(typ, h[4:36])
+			c.Mutex.Unlock()
+		}
 
 		if typ == MSG_WITNESS_BLOCK { // Note: MSG_BLOCK is not longer supported
 			common.CountSafe("GetdataBlockSw")
@@ -79,7 +73,6 @@ func (c *OneConnection) processGetData(b *bytes.Reader) {
 				c.SendRawMsg("block", bl, c.X.AuthAckGot && trusted)
 			} else {
 				//fmt.Println("BlockGetExt-2 failed for", hash.String(), er.Error())
-				//notfound = append(notfound, h[:]...)
 			}
 		} else if typ == MSG_WITNESS_TX || typ == MSG_WTX { // Note: MSG_TX is no longer supported
 			common.CountSafe("GetdataTxSw")
@@ -91,14 +84,19 @@ func (c *OneConnection) processGetData(b *bytes.Reader) {
 			} else {
 				tx = txpool.TransactionsToSend[btc.NewUint256(h[4:]).BIdx()]
 			}
-			if tx != nil && tx.Blocked == 0 {
+			if tx != nil && c.mayGetTx(tx) {
 				tx.SentCnt++
 				tx.Lastsent = time.Now()
 				txpool.TxMutex.Unlock()
 				c.SendRawMsg("tx", tx.Raw, c.X.AuthAckGot)
 			} else {
 				txpool.TxMutex.Unlock()
-				notfound = append(notfound, h[:]...)
+				// do not send "notfound", as we do not want to tell the peers what is (not) in our mempool
+				if tx != nil {
+					common.CountSafe("GetdataTxNotAnnounced")
+				} else {
+					common.CountSafe("GetdataTxNotFound")
+				}
 			}
 		} else if typ == MSG_CMPCT_BLOCK {
 			common.CountSafe("GetdataCmpctBlk")
@@ -109,10 +107,7 @@ func (c *OneConnection) processGetData(b *bytes.Reader) {
 				}
 			}
 		} else {
-			common.CountSafe("GetdataTypeInvalid")
-			if typ == MSG_TX {
-				notfound = append(notfound, h[:]...) // we only serve txs with the witness data
-			}
+			common.CountSafe("GetdataTypeInvalid") // this includes MSG_TX, as we only serve txs with the witness data
 		}
 	}
 }

@@ -323,6 +323,7 @@ func TestWtxidRelay(t_ *testing.T) {
 		t.Fatal("wrong announcements")
 	}
 
+	dst.SendInvs()
 	dst.processGetData(bytes.NewReader(testInv(MSG_WTX, tx.WTxID())))
 	if !t.sent(dst, tx.Raw) {
 		t.Fatal("not served by wtxid")
@@ -460,6 +461,137 @@ func TestFakeCore(t_ *testing.T) {
 		c.verackRcvd()
 		if c.banit != x.banned || c.IsBroken() != x.banned {
 			t.Fatal("wrong decision", x, c.banit)
+		}
+	}
+}
+
+// If the peer does not have the tx that we have asked him for, we must ask the next one without waiting.
+func TestTxNotFound(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	notfound := func(c *OneConnection, invs ...[]byte) {
+		c.txRequestsNotFound(append([]byte{byte(len(invs))}, bytes.Join(invs, nil)...))
+	}
+	tx := t.tx(t.utxo(1), 90000, []byte{0x51})
+	old_inv, inv := testInv(MSG_WITNESS_TX, &tx.Hash), testInv(MSG_WTX, tx.WTxID())
+
+	// announced by txid
+	a, b, c := t.peer(true), t.peer(true), t.peer(true)
+	a.TxInvNotify(tx.Hash.Hash[:])
+	b.TxInvNotify(tx.Hash.Hash[:])
+	c.TxInvNotify(tx.Hash.Hash[:])
+	notfound(b, old_inv) // we have not asked this one
+	if t.asked(b, tx) || t.asked(c, tx) {
+		t.Fatal("asked after a message from a wrong peer")
+	}
+	notfound(a, testInv(MSG_BLOCK, &tx.Hash), old_inv)
+	if !t.asked(b, tx) || t.asked(c, tx) {
+		t.Fatal("the second peer not asked")
+	}
+	notfound(a, old_inv) // he has already said it
+	if t.asked(c, tx) {
+		t.Fatal("the third peer asked too early")
+	}
+	notfound(b, old_inv)
+	if !t.asked(c, tx) {
+		t.Fatal("the third peer not asked")
+	}
+	notfound(c, old_inv)
+	t.noLeaks()
+
+	// announced by wtxid
+	w1, w2 := t.wpeer(true), t.wpeer(true)
+	w1.WTxInvNotify(tx.WTxID().Hash[:])
+	w2.WTxInvNotify(tx.WTxID().Hash[:])
+	notfound(w1, inv)
+	if !t.sent(w2, inv) {
+		t.Fatal("the second peer not asked by wtxid")
+	}
+	t.send(w2, tx)
+	if !t.inPool(tx) {
+		t.Fatal("tx not accepted")
+	}
+	notfound(w2, inv)
+
+	for _, pl := range [][]byte{nil, {1}, append([]byte{2}, inv...), bytes.Repeat([]byte{0xff}, 9)} {
+		p := t.peer(true)
+		p.PeerAddr = peersdb.NewPeer(nil)
+		if p.txRequestsNotFound(pl); p.misbehave == 0 {
+			t.Error("incorrect message ignored", pl)
+		}
+	}
+}
+
+// A peer can only get the txs that we have announced to him, with their parents. We stay silent about all the others.
+func TestGetDataOnlyAnnounced(t_ *testing.T) {
+	t := newTxrqTest(t_)
+	parent := t.tx(t.utxo(1), 90000, []byte{0x51})
+	child := t.tx(parent.Hash.Hash, 80000, []byte{0x51})
+	local, missing := t.tx(t.utxo(2), 90000, []byte{0x51}), t.tx(t.utxo(3), 90000, []byte{0x51})
+	src := t.peer(true)
+	t.send(src, parent)
+	t.send(src, child)
+	if !txpool.SubmitLocalTx(local, local.Raw) || !t.inPool(child) {
+		t.Fatal("txs not accepted")
+	}
+
+	for _, wtxid := range []bool{true, false} {
+		c := t.peer(true)
+		if wtxid {
+			c = t.wpeer(true)
+		}
+		c.SendBufCons = c.SendBufProd
+		get := func(tx *btc.Tx) (sent bool) {
+			before := c.SendBufProd
+			byid, bywid := testInv(MSG_WITNESS_TX, &tx.Hash), testInv(MSG_WTX, tx.WTxID())
+			c.ProcessGetData(append(append([]byte{3}, append(byid, bywid...)...), testInv(MSG_TX, &tx.Hash)...))
+			if sent = t.sent(c, tx.Raw); !sent && c.SendBufProd != before {
+				t.Fatal("got a reply for a tx not served")
+			}
+			return
+		}
+		announce := func(tx *btc.Tx) {
+			NetRouteInvExt(MSG_TX, &tx.Hash, tx.WTxID(), nil, 1e6)
+			c.SendInvs()
+			c.SendBufCons = c.SendBufProd
+		}
+		OpenCons[uint64(c.ConnID)] = c
+
+		for _, tx := range []*btc.Tx{parent, child, local, missing} {
+			if get(tx) {
+				t.Fatal("sent a tx that was not announced")
+			}
+		}
+		announce(child) // must work even though he has asked for it before
+		if get(parent) || !get(child) || !get(parent) {
+			t.Fatal("must get the announced tx and only then its parent")
+		}
+		if get(local) {
+			t.Fatal("sent a local tx that was not announced")
+		}
+		announce(local)
+		if !get(local) || get(missing) {
+			t.Fatal("wrong txs sent after announcing the local one")
+		}
+		delete(OpenCons, uint64(c.ConnID))
+	}
+}
+
+func TestAnnouncedTxsLimit(t *testing.T) {
+	var a announcedTxs
+	idx := func(i int) (res btc.BIDX) {
+		binary.LittleEndian.PutUint32(res[:], uint32(i))
+		return
+	}
+	const cnt = 3*MaxTxsAnnounced + 10
+	for i := 0; i < cnt; i++ {
+		a.add(idx(i))
+	}
+	if len(a.cur)+len(a.old) > 2*MaxTxsAnnounced || a.has(idx(0)) {
+		t.Error("too many kept:", len(a.cur), len(a.old))
+	}
+	for i := cnt - MaxTxsAnnounced; i < cnt; i++ {
+		if !a.has(idx(i)) {
+			t.Fatal("forgotten too early:", i)
 		}
 	}
 }

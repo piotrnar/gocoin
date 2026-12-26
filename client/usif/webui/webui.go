@@ -222,7 +222,9 @@ func ServerThread() {
 		WriteTimeout: WebUIWriteTimeout,
 		IdleTimeout:  WebUIIdleTimeout,
 	}
-	server.ListenAndServe()
+	if err := server.ListenAndServe(); err != nil {
+		fmt.Println("ERROR: WebUI is not available:", err.Error())
+	}
 }
 
 type null_logger struct {

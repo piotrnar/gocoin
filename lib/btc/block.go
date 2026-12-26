@@ -58,8 +58,8 @@ func NewBlockX(data []byte, hash *Uint256) (bl *Block, er error) {
 
 // tha data may contain only the header (80 bytes)
 func NewBlock(data []byte) (bl *Block, er error) {
-	if data == nil {
-		er = errors.New("nil pointer")
+	if len(data) < 80 {
+		er = errors.New("Block too short")
 		return
 	}
 	return NewBlockX(data, NewSha2Hash(data[:80]))

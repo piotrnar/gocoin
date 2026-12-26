@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/piotrnar/gocoin/client/common"
+	"github.com/piotrnar/gocoin/lib/btc"
 )
 
 func TestRpcHandler(t *testing.T) {
@@ -33,5 +34,33 @@ func TestRpcHandler(t *testing.T) {
 	w := call("user", "pass")
 	if er := json.Unmarshal(w.Body.Bytes(), &resp); er != nil || w.Code != http.StatusOK || resp.Id != "abc" {
 		t.Error("wrong response:", w.Code, resp.Id, er)
+	}
+}
+
+func TestSubmitBlockResult(t *testing.T) {
+	for _, params := range []string{`[]`, `[""]`, `[1]`, `["zz"]`, `{}`, `["00"]`} {
+		var cmd RpcCommand
+		var resp RpcResponse
+		json.Unmarshal([]byte(`{"params":`+params+`}`), &cmd)
+		if SubmitBlock(&cmd, &resp, nil); resp.Error == nil || resp.Result != nil {
+			t.Error(params, "- result:", resp.Result, " error:", resp.Error)
+		}
+	}
+
+	var cmd RpcCommand
+	json.Unmarshal([]byte(`{"params":["`+strings.Repeat("00", 81)+`"]}`), &cmd)
+	for _, x := range []struct{ er, result string }{{"", "null"}, {"some error - RPC_Result:bad-xxx", `"bad-xxx"`}} {
+		go func() { // this is what the main thread does
+			bl := <-RpcBlocks
+			bl.Error = x.er
+			bl.Done.Done()
+		}()
+		var resp RpcResponse
+		SubmitBlock(&cmd, &resp, nil)
+		if res, _ := json.Marshal(resp.Result); string(res) != x.result || resp.Error != nil {
+			t.Error("result:", string(res), " expected:", x.result, " error:", resp.Error)
+		}
+		bl, _ := btc.NewBlock(make([]byte, 81))
+		delReceivedBlock(bl.Hash)
 	}
 }

@@ -848,6 +848,15 @@ func (c *OneConnection) GetMPDone(pl []byte) {
 	c.releaseGetMPTicket()
 }
 
+// peerAlive updates the peer's record in the database, after receiving a message from it.
+func (c *OneConnection) peerAlive() {
+	if c.X.Incomming {
+		c.PeerAddr.AliveIncoming()
+	} else {
+		c.PeerAddr.Alive()
+	}
+}
+
 // Run starts a process that handles communication with a single peer.
 func (c *OneConnection) Run() {
 	// Always clean up, no matter how we leave this function. Note that this one
@@ -933,7 +942,7 @@ func (c *OneConnection) Run() {
 		}
 
 		if c.X.VersionReceived {
-			c.PeerAddr.Alive()
+			c.peerAlive()
 		}
 
 		if cmd.cmd == "version" {
@@ -981,7 +990,7 @@ func (c *OneConnection) Run() {
 			}
 			c.PeerAddr.Services = c.Node.Services
 			c.PeerAddr.NodeAgent = c.Node.Agent
-			c.PeerAddr.Alive()
+			c.peerAlive()
 
 			if common.IsListenTCP() {
 				c.SendOwnAddr()
@@ -1042,6 +1051,7 @@ func (c *OneConnection) Run() {
 
 		case "notfound":
 			common.CountSafe("NotFound")
+			c.txRequestsNotFound(cmd.pl)
 
 		case "headers":
 			if c.HandleHeaders(cmd.pl) > 0 {

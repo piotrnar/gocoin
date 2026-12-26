@@ -299,25 +299,54 @@ func txRequestsTick(now time.Time) {
 			if check_received && now.Sub(r.asked) > TxRequestCheckEvery && !txpool.WillRetryTx(&r.hash) {
 				txRequestDelete(idx)
 			}
+		} else if now.Sub(r.asked) >= TxRequestTimeout && txRequestRetry(idx, r, now) {
+			common.CountSafe("TxRequestRetry")
+		}
+	}
+}
+
+// txRequestRetry asks the next peer for a tx that we have not received. If there is no one left to ask (or we do not
+// need the tx anymore), it removes the request and returns false.
+// Make sure to call it with locked txRequestsMutex.
+func txRequestRetry(idx btc.BIDX, r *txRequest, now time.Time) bool {
+	var why_not int
+	if r.is_wtxid {
+		why_not, _ = txpool.NeedThisWTx(&r.hash)
+	} else {
+		why_not = txpool.NeedThisTxExt(&r.hash, nil)
+	}
+	if why_not == 0 && r.askNext(now) {
+		return true
+	}
+	txRequestDelete(idx)
+	return false
+}
+
+// txRequestsNotFound handles "notfound" message. The peer does not have the txs that we have asked him for, so ask the
+// next ones right away, instead of waiting for the timeout.
+func (c *OneConnection) txRequestsNotFound(pl []byte) {
+	cnt, of := btc.VLen(pl)
+	if of == 0 || cnt > 50000 || len(pl) != of+36*cnt {
+		c.Misbehave("NotFoundErr", 100)
+		return
+	}
+	now := time.Now()
+	txRequestsMutex.Lock()
+	defer txRequestsMutex.Unlock()
+	for ; of < len(pl); of += 36 {
+		if typ := binary.LittleEndian.Uint32(pl[of : of+4]); typ != MSG_WTX && typ != MSG_WITNESS_TX {
 			continue
 		}
-		if now.Sub(r.asked) < TxRequestTimeout {
-			continue
+		hash := btc.NewUint256(pl[of+4 : of+36])
+		idx := hash.BIdx()
+		if txidx, ok := txVariants[idx]; ok {
+			idx = txidx
 		}
-		var asked bool
-		var why_not int
-		if r.is_wtxid {
-			why_not, _ = txpool.NeedThisWTx(&r.hash)
-		} else {
-			why_not = txpool.NeedThisTxExt(&r.hash, nil)
-		}
-		if why_not == 0 {
-			if asked = r.askNext(now); asked {
-				common.CountSafe("TxRequestRetry")
+		// Only the peer that we are waiting for can cause it
+		if r := txRequests[idx]; r != nil && !r.received && r.from.conid == c.ConnID {
+			if txRequestRetry(idx, r, now) {
+				common.CountSafe("TxRequestNotFound")
 			}
-		}
-		if !asked {
-			txRequestDelete(idx)
 		}
 	}
 }

@@ -55,6 +55,43 @@ func (c *OneConnection) InvStore(typ uint32, hash []byte) {
 	c.InvDone.Idx++
 }
 
+// announcedTxs is a set of txids and wtxids. It forgets the oldest ones, never having more than 2*MaxTxsAnnounced.
+type announcedTxs struct {
+	cur, old map[btc.BIDX]struct{}
+}
+
+func (a *announcedTxs) add(idx btc.BIDX) {
+	if a.cur == nil || len(a.cur) >= MaxTxsAnnounced {
+		a.cur, a.old = make(map[btc.BIDX]struct{}), a.cur
+	}
+	a.cur[idx] = struct{}{}
+}
+
+func (a *announcedTxs) has(idx btc.BIDX) (yes bool) {
+	if _, yes = a.cur[idx]; !yes {
+		_, yes = a.old[idx]
+	}
+	return
+}
+
+// mayGetTx returns true if we have announced the tx to this peer. We do not send him any other ones, as this way he
+// could find out what we have in our mempool, including the txs loaded locally that have not been broadcast yet.
+// It also lets him ask for the unconfirmed parents, as the tx is of no use without them.
+// Make sure to call it with locked TxMutex.
+func (c *OneConnection) mayGetTx(tx *txpool.OneTxToSend) bool {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	if !c.txsAnnounced.has(tx.WTxID().BIdx()) && !c.txsAnnounced.has(tx.Hash.BIdx()) {
+		return false
+	}
+	for i, meminput := range tx.MemInputs {
+		if meminput {
+			c.txsAnnounced.add(btc.BIdx(tx.TxIn[i].Input.Hash[:]))
+		}
+	}
+	return true
+}
+
 func (c *OneConnection) ProcessInv(pl []byte) {
 	if len(pl) < 37 {
 		//fmt.Println(c.PeerAddr.Ip(), "inv payload too short", len(pl))
@@ -314,6 +351,9 @@ func (c *OneConnection) SendInvs() (res bool) {
 			var inv_sent_otherwise bool
 			typ := binary.LittleEndian.Uint32((*c.PendingInvs[i])[:4])
 			c.InvStore(typ, (*c.PendingInvs[i])[4:36])
+			if typ == MSG_TX || typ == MSG_WTX {
+				c.txsAnnounced.add(btc.BIdx((*c.PendingInvs[i])[4:36]))
+			}
 			if typ == MSG_BLOCK {
 				if c.Node.SendCmpctVer >= 1 && c.Node.HighBandwidth {
 					c_blk = append(c_blk, btc.NewUint256((*c.PendingInvs[i])[4:]))

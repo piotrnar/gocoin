@@ -148,11 +148,11 @@ func TestSubmitBlock(t *testing.T) {
 	if res, received := submit(mined(unknown, 50e8, 1)); res != "bad-prevblk" || received {
 		t.Error("block with no parent:", res, received)
 	}
-	if res, received := submit(mined(parent, 51e8, 2)); res == "" || received {
+	if res, received := submit(mined(parent, 51e8, 2)); res == nil || received {
 		t.Error("invalid block:", res, received)
 	}
 	good := mined(parent, 50e8, 3)
-	if res, received := submit(good); res != "" || !received || common.Last.BlockHeight() != parent.Height+1 {
+	if res, received := submit(good); res != nil || !received || common.Last.BlockHeight() != parent.Height+1 {
 		t.Error("valid block:", res, received)
 	}
 	if res, received := submit(good); res != "duplicate" || !received || common.Last.BlockHeight() != parent.Height+1 {

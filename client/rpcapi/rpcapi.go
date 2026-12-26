@@ -198,5 +198,7 @@ func StartServer(port uint32) {
 	fmt.Println("Starting RPC server at port", port)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", my_handler)
-	http.ListenAndServe(fmt.Sprint(":", port), mux)
+	if err := http.ListenAndServe(fmt.Sprint(":", port), mux); err != nil {
+		fmt.Println("ERROR: RPC server is not available:", err.Error())
+	}
 }

@@ -32,7 +32,11 @@ func SubmitBlock(cmd *RpcCommand, resp *RpcResponse, b []byte) {
 			resp.Error = RpcError{Code: -1, Message: "empty params array"}
 			return
 		}
-		str := uu[0].(string)
+		str, ok := uu[0].(string)
+		if !ok || str == "" {
+			resp.Error = RpcError{Code: -1, Message: "block data must be a non-empty string"}
+			return
+		}
 		if str[0] == '@' {
 			/*
 				gocoin special case: if the string starts with @, it's a name of the file with block's binary data
@@ -61,7 +65,9 @@ func SubmitBlock(cmd *RpcCommand, resp *RpcResponse, b []byte) {
 		return
 	}
 
-	resp.Result = submitBlockInt(bl)
+	if res := submitBlockInt(bl); res != "" {
+		resp.Result = res
+	} // otherwise leave it null, which means that the block was accepted (BIP22)
 }
 
 func SubmitWork(bl *btc.Block) {

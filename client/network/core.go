@@ -53,6 +53,8 @@ const (
 
 	MAX_INV_HISTORY = 500
 
+	MaxTxsAnnounced = 5000 // remember at least that many txs that we have last announced to each peer
+
 	TxsCounterPeriod = time.Hour       // how long we remeber txs sent by a peer
 	TxsCounterTick   = 6 * time.Second // 10 ticks per minute
 	TxsCounterBufLen = TxsCounterPeriod / TxsCounterTick
@@ -210,6 +212,8 @@ type OneConnection struct {
 		History []uint64
 		Idx     int
 	}
+
+	txsAnnounced announcedTxs // the peer can only get these txs from us
 
 	// Messages reception state machine:
 	recv struct {

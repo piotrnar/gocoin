@@ -488,6 +488,16 @@ func (p *PeerAddr) Alive() {
 	}
 }
 
+// AliveIncoming is like Alive, but for a peer that has connected to us. We do not know its listening port (nor if it
+// has any), so do not mark this address as seen alive, until we manage to connect to it ourselves.
+func (p *PeerAddr) AliveIncoming() {
+	now := time.Now().Unix()
+	p.Time = uint32(now)
+	if now-p.lastSaved >= 60 {
+		p.Save()
+	}
+}
+
 // Disconnected should be called when a connection to the peer ended without an error.
 func (p *PeerAddr) Disconnected() {
 	p.LastTry = uint32(time.Now().Unix())
