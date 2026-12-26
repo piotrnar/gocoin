@@ -128,14 +128,25 @@ func my_handler(w http.ResponseWriter, r *http.Request) {
 		switch uu := RpcCmd.Params.(type) {
 		case []interface{}:
 			if len(uu) >= 1 {
+				data, ok := uu[0].(string)
+				if !ok {
+					resp.Error = RpcError{Code: -32602, Message: "invalid params"}
+					goto send_response
+				}
 				if currently_worked_block == nil {
 					fmt.Println("work submited, but no work in progress")
-					return
+					resp.Error = RpcError{Code: -32602, Message: "no work in progress"}
+					goto send_response
 				}
-				d, err := hex.DecodeString(uu[0].(string))
+				d, err := hex.DecodeString(data)
 				if err != nil {
 					fmt.Println(err.Error())
-					return
+					resp.Error = RpcError{Code: -32602, Message: "invalid params"}
+					goto send_response
+				}
+				if len(d) < 80 || len(d)%4 != 0 {
+					resp.Error = RpcError{Code: -32602, Message: "invalid params"}
+					goto send_response
 				}
 				swap32(d)
 				currently_worked_block.Raw = d[:80]
@@ -167,10 +178,17 @@ func my_handler(w http.ResponseWriter, r *http.Request) {
 		switch uu := RpcCmd.Params.(type) {
 		case []interface{}:
 			if len(uu) == 1 {
-				resp.Result = ValidateAddress(uu[0].(string))
+				if addr, ok := uu[0].(string); ok {
+					resp.Result = ValidateAddress(addr)
+				} else {
+					resp.Error = RpcError{Code: -32602, Message: "invalid params"}
+				}
+			} else {
+				resp.Error = RpcError{Code: -32602, Message: "invalid params"}
 			}
 		default:
 			fmt.Println("unexpected type", uu)
+			resp.Error = RpcError{Code: -32602, Message: "invalid params"}
 		}
 
 	case "submitblock":

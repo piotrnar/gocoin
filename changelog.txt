@@ -46,6 +46,8 @@
 * Client/WebUI/Home: progress of the chain synchronization is shown (with the number of blocks left, the current speed and the estimated time); the time since the last block no longer stops being updated after 2 hours
 * Client/WebUI/Stats: the counters can be filtered by name
 * Lib/Utxo: UTXO.db and the undo files are flushed to the disk before they replace the previous ones, so a power cut (or a system crash) should no longer leave them incomplete; because of that closing the node may take longer, if there are new blocks to be saved; a problem with saving an undo file (e.g. no space left) is now reported
+* Client/RPC: "validateaddress" and "getwork" no longer panic on parameters that are not strings (or on malformed "getwork" data), returning a JSON-RPC -32602 error instead of dropping the connection; "getwork" also reports an error when no block is in progress, instead of an empty response
+* Client/RPC: "validateaddress" and "getwork" no longer panic on parameters that are not strings (or on malformed "getwork" data), returning a JSON-RPC -32602 error instead of dropping the connection; "getwork" also reports an error when no block is in progress, instead of an empty response
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error
