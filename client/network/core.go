@@ -650,7 +650,9 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 			return
 		}
 		if c.recv.hdr_len == 24 {
-			c.recv.cmd = strings.TrimRight(string(c.recv.hdr[4:16]), "\000")
+			if c.recv.cmd = strings.TrimRight(string(c.recv.hdr[4:16]), "\000"); !knownCmds[c.recv.cmd] {
+				c.recv.cmd = unknownCmd
+			}
 			c.recv.pl_len = uint(binary.LittleEndian.Uint32(c.recv.hdr[16:20]))
 			if c.recv.decrypt = (c.recv.pl_len & 0x80000000) != 0; c.recv.decrypt {
 				c.recv.pl_len &= 0x7fffffff
@@ -831,6 +833,22 @@ func ConnectionActive(ad *peersdb.PeerAddr) (yes bool) {
 	Mutex_net.Unlock()
 	return
 }
+
+// unknownCmd replaces the name of any message that is not in knownCmds. A peer can put anything there, while we use it
+// for the names of the counters (which are never removed, so they would take all the memory) and show it in the UI.
+const unknownCmd = "unknown"
+
+var knownCmds = func() (res map[string]bool) {
+	res = make(map[string]bool)
+	for _, cmd := range strings.Fields(`version verack addr addrv2 sendaddrv2 inv getdata notfound getblocks getheaders
+		headers sendheaders block tx getaddr mempool ping pong reject alert feefilter wtxidrelay sendtxrcncl
+		sendcmpct cmpctblock getblocktxn blocktxn filterload filteradd filterclear merkleblock
+		getcfilters cfilter getcfheaders cfheaders getcfcheckpt cfcheckpt
+		auth xauth authack getmp getmpdone getpeers peers`) {
+		res[cmd] = true
+	}
+	return
+}()
 
 // maxmsgsize returns maximum accepted payload size of a given type of message.
 // For wider compatibility, we assume that any var_len may be up to 9 bytes.

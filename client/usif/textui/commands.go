@@ -476,6 +476,9 @@ func show_pending(par string) {
 
 func show_cached(par string) {
 	network.MutexRcv.Lock()
+	defer network.MutexRcv.Unlock()
+	network.CachedBlocksMutex.Lock() // the network threads may be adding blocks right now
+	defer network.CachedBlocksMutex.Unlock()
 	cnt := len(network.CachedBlocksIdx)
 	var sofar int
 	fmt.Println("CachedBlocksIdx length:", cnt)
@@ -512,7 +515,6 @@ func show_cached(par string) {
 		}
 		bh++
 	}
-	network.MutexRcv.Unlock()
 }
 
 func purge_utxo(par string) {

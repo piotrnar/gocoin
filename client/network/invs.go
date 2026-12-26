@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math/rand"
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/client/txpool"
@@ -204,6 +205,53 @@ func NetRouteInvExt(typ uint32, h, wtxid *btc.Uint256, fromConn *OneConnection, 
 	}
 	Mutex_net.Unlock()
 	return
+}
+
+// SendTxInvToRandomPeer announces the mempool's tx to one, randomly chosen peer.
+// It returns false if there is no such tx, or no peer to send it to.
+func SendTxInvToRandomPeer(txid *btc.Uint256) bool {
+	txpool.TxMutex.Lock()
+	tx := txpool.TransactionsToSend[txid.BIdx()]
+	txpool.TxMutex.Unlock()
+	if tx == nil {
+		return false
+	}
+	fee_spkb := (4000 * tx.Fee) / uint64(tx.Weight())
+	common.CountSafePar("NetSendOneInv-", MSG_TX)
+
+	Mutex_net.Lock()
+	defer Mutex_net.Unlock()
+	var peers, low_fee_peers []*OneConnection
+	for _, v := range OpenCons {
+		v.Mutex.Lock()
+		// we do not know which type of inv to use, before the handshake is over
+		if v.Node.VerackGot && !v.broken && !v.Node.DoNotRelayTxs {
+			if v.X.MinFeeSPKB > 0 && uint64(v.X.MinFeeSPKB) > fee_spkb {
+				low_fee_peers = append(low_fee_peers, v)
+			} else {
+				peers = append(peers, v)
+			}
+		}
+		v.Mutex.Unlock()
+	}
+	if len(peers) == 0 {
+		peers = low_fee_peers // they will most likely ignore it, but this is all we have
+	}
+	if len(peers) == 0 {
+		return false
+	}
+
+	v := peers[rand.Intn(len(peers))]
+	inv := new([36]byte)
+	v.Mutex.Lock()
+	if v.Node.WtxidRelay {
+		copy(inv[:], appendTxInv(nil, MSG_WTX, tx.WTxID().Hash[:]))
+	} else {
+		copy(inv[:], appendTxInv(nil, MSG_TX, tx.Hash.Hash[:]))
+	}
+	v.PendingInvs = append(v.PendingInvs, inv)
+	v.Mutex.Unlock()
+	return true
 }
 
 // GetBlocks handles "getblocks": it sends "inv" with (up to 500) blocks from our main

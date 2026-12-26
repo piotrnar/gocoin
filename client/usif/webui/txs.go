@@ -29,6 +29,9 @@ func txs_page_modify(r *http.Request, page *[]byte) {
 	var tx2in []byte
 
 	// Check if there is a tx upload request
+	if r.Method != http.MethodPost {
+		return // otherwise any website could load a tx here, with just a link (see usif.crossOrigin)
+	}
 	r.ParseMultipartForm(2e6)
 	fil, _, _ := r.FormFile("txfile")
 	if fil != nil {
@@ -317,7 +320,9 @@ func xml_txs2s(w http.ResponseWriter, r *http.Request) {
 					txpool.TxMutex.Unlock()
 					cnt := network.NetRouteInv(1, tid, nil)
 					if cnt == 0 {
-						usif.SendInvToRandomPeer(1, tid)
+						if network.SendTxInvToRandomPeer(tid) {
+							atomic.AddUint32(&ptx.Invsentcnt, 1)
+						}
 					} else {
 						atomic.AddUint32(&ptx.Invsentcnt, cnt)
 					}
@@ -333,7 +338,7 @@ func xml_txs2s(w http.ResponseWriter, r *http.Request) {
 				txpool.TxMutex.Lock()
 				if ptx, ok := txpool.TransactionsToSend[tid.BIdx()]; ok {
 					txpool.TxMutex.Unlock()
-					if usif.SendInvToRandomPeer(1, tid) {
+					if network.SendTxInvToRandomPeer(tid) {
 						atomic.AddUint32(&ptx.Invsentcnt, 1)
 					}
 				} else {

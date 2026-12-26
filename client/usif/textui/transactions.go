@@ -68,12 +68,12 @@ func send1_tx(par string) {
 	txpool.TxMutex.Lock()
 	if ptx, ok := txpool.TransactionsToSend[txid.BIdx()]; ok {
 		txpool.TxMutex.Unlock()
-		if usif.SendInvToRandomPeer(1, txid) {
+		if network.SendTxInvToRandomPeer(txid) {
 			atomic.AddUint32(&ptx.Invsentcnt, 1)
 			fmt.Println("INV for TxID", txid.String(), "sent to a random node")
 			fmt.Println("If it does not appear in the chain, you may want to redo it.")
 		} else {
-			fmt.Println("No peers connected - INV for TxID", txid.String(), "not sent")
+			fmt.Println("No peer to send it to - INV for TxID", txid.String(), "not sent")
 		}
 	} else {
 		txpool.TxMutex.Unlock()

@@ -485,13 +485,13 @@ function refreshconnections(force) {
 				td = row.insertCell(-1)
 				td.className = 'dbg mono'
 				td.title = cs[i].LastBtsRcvd
-				td.innerHTML = cs[i].LastCmdRcvd
+				td.innerText = cs[i].LastCmdRcvd
 
 				// last_cmd_sent
 				td = row.insertCell(-1)
 				td.className = 'dbg mono'
 				td.title = cs[i].LastBtsSent
-				td.innerHTML = cs[i].LastCmdSent
+				td.innerText = cs[i].LastCmdSent
 
 				// total_rcvd
 				td = row.insertCell(-1)

@@ -25,6 +25,10 @@
 * Client/RPC: a block refused by "submitblock" (e.g. sent before its parent) is no longer ignored when it later comes from the network, submitting a block that we already have returns "duplicate", and submitting a block could crash the node if a new header was being received at the same time
 * Client/RPC: "getblocktemplate" and "getwork" no longer include transactions that would make the block invalid because of their lock-time (compared with the median time now, as BIP113 says) or relative lock-time (BIP68); "getwork" uses the proper block reward after a halving; responses carry the "id" from the request and a wrong password gives the HTTP error 401
 * Lib/btc: parsing a truncated transaction never reads past the end of the given data
+* Client/Net: a peer sending messages with made-up names can no longer use up all the memory of the node (each name was stored forever, as a separate counter) nor put its own text in the WebUI's list of connections - they are all counted as "unknown" now
+* Client: sending a transaction to one random peer ("stx1" in TextUI, or the icon in WebUI) works again with the peers that use wtxid (BIP339), which were ignoring it, and only picks from the peers that take transactions and are already connected
+* Client/WebUI: a transaction can be loaded only with a POST request - before, just a link on another website could load one to the mempool
+* Client/TextUI: command "cach" could crash the node, if executed during the chain sync
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

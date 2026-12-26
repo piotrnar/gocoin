@@ -2,11 +2,9 @@ package usif
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
-	"math/rand"
 	"sync"
 	"time"
 
@@ -131,36 +129,6 @@ func LoadRawTx(buf []byte) (s string) {
 		s += fmt.Sprintln("Transaction not rejected, but also not accepted - very strange!")
 	}
 
-	return
-}
-
-// SendInvToRandomPeer returns false if there was no peer to send the inv to.
-func SendInvToRandomPeer(typ uint32, h *btc.Uint256) (sent bool) {
-	common.CountSafePar("NetSendOneInv-", typ)
-
-	// Prepare the inv
-	inv := new([36]byte)
-	binary.LittleEndian.PutUint32(inv[0:4], typ)
-	copy(inv[4:36], h.Bytes())
-
-	// Append it to PendingInvs in a random connection
-	network.Mutex_net.Lock()
-	defer network.Mutex_net.Unlock()
-	if len(network.OpenCons) == 0 {
-		return // rand.Intn(0) would panic, leaving Mutex_net locked
-	}
-	idx := rand.Intn(len(network.OpenCons))
-	var cnt int
-	for _, v := range network.OpenCons {
-		if idx == cnt {
-			v.Mutex.Lock()
-			v.PendingInvs = append(v.PendingInvs, inv)
-			v.Mutex.Unlock()
-			sent = true
-			break
-		}
-		cnt++
-	}
 	return
 }
 
