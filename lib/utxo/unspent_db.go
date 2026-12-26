@@ -120,6 +120,7 @@ type UnspentDB struct {
 	ComprssedUTXO       bool
 	DoNotWriteUndoFiles bool
 	undo_dir_created    bool
+	db_file_corrupt     sys.SyncBool // UTXO.db could not be loaded, so do not replace UTXO.old with it
 
 	mag2defrag      int
 	mapDefragsCnt   int
@@ -168,6 +169,9 @@ func NewUnspentDb(opts *NewUnspentOpts) (db *UnspentDB) {
 	for _, fname := range []string{"UTXO.db", "UTXO.old"} {
 		er := db.load(fname, opts.AbortNow)
 		if er == nil {
+			if fname != "UTXO.db" {
+				db.db_file_corrupt.Set()
+			}
 			atomic.StoreUint32(&db.CurrentHeightOnDisk, db.LastBlockHeight)
 			if db.ComprssedUTXO {
 				NewUtxoRecOwn = NewUtxoRecOwnC
@@ -410,7 +414,9 @@ func (db *UnspentDB) save() {
 	defer db.writingDone.Done()
 	defer db.WritingInProgress.Clr()
 
-	os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
+	if !db.db_file_corrupt.Get() { // otherwise UTXO.old is the only good copy that we have
+		os.Rename(db.dir_utxo+"UTXO.db", db.dir_utxo+"UTXO.old")
+	}
 
 	start_time := time.Now()
 	time_target := UTXO_WRITING_TIME_TARGET
@@ -561,7 +567,9 @@ func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buf
 		}
 	}
 	if er == nil && !abort {
-		er = os.Rename(fname, db.dir_utxo+"UTXO.db")
+		if er = os.Rename(fname, db.dir_utxo+"UTXO.db"); er == nil {
+			db.db_file_corrupt.Clr()
+		}
 	}
 	if er != nil && !abort {
 		fmt.Println("ERROR: UTXO.db not saved:", er.Error())
@@ -656,10 +664,45 @@ func (db *UnspentDB) DefragMap(force bool) {
 	//db.Mutex.Unlock()
 }
 
+// loadUndo returns the records that were changed by the last block.
+func (db *UnspentDB) loadUndo() (addback []*UtxoRec, er error) {
+	dat, er := os.ReadFile(fmt.Sprint(db.dir_undo, db.LastBlockHeight))
+	if er != nil {
+		return
+	}
+	if len(dat) < 32 || !bytes.Equal(dat[:32], db.LastBlockHash) {
+		return nil, errors.New("the undo file is from a different block")
+	}
+	for off := 32; off < len(dat); { // skip the block hash
+		le, n := btc.VLen(dat[off:])
+		off += n
+		if n == 0 || le < UtxoIdxLen || le > len(dat)-off {
+			return nil, errors.New("the undo file is corrupt")
+		}
+		addback = append(addback, FullUtxoRec(dat[off:off+le]))
+		off += le
+	}
+	return
+}
+
+// CanUndo returns an error if the last block cannot be undone. The undo files are not being created for
+// the blocks that are far below the top of the chain (when syncing it), nor kept forever.
+func (db *UnspentDB) CanUndo() (er error) {
+	db.Mutex.Lock()
+	_, er = db.loadUndo()
+	db.Mutex.Unlock()
+	return
+}
+
 func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 	db.Mutex.Lock()
 	defer db.Mutex.Unlock()
 	db.abortWriting()
+
+	addback, er := db.loadUndo() // do it before changing anything
+	if er != nil {
+		panic("UndoBlockTxs: " + er.Error())
+	}
 
 	// first we have to delete all bl.Txs from our set
 	if db.CB.NotifyTxDel == nil {
@@ -668,9 +711,16 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 			var ind UtxoKeyType
 			copy(ind[:], tx.Hash.Hash[:])
 			db.MapMutex[ind[0]].Lock()
-			delete(db.HashMap[ind[0]], ind)
-			db.DeletedRecords[ind[0]]++
+			v := db.HashMap[ind[0]][ind]
+			if v != nil {
+				delete(db.HashMap[ind[0]], ind)
+				db.DeletedRecords[ind[0]]++
+			}
 			db.MapMutex[ind[0]].Unlock()
+			if v != nil {
+				db.dataSize.Add(-int64(len(*v)))
+				Memory_Free(v)
+			}
 		}
 	} else {
 		// otherwise do it the slow way, using db.del()
@@ -683,23 +733,6 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 			copy(ind[:], tx.Hash.Hash[:])
 			db.del(ind, outs[:len(tx.TxOut)])
 		}
-	}
-
-	fn := fmt.Sprint(db.dir_undo, db.LastBlockHeight)
-	var addback []*UtxoRec
-
-	dat, er := os.ReadFile(fn)
-	if er != nil {
-		panic(er.Error())
-	}
-
-	off := 32 // ship the block hash
-	for off < len(dat) {
-		le, n := btc.VLen(dat[off:])
-		off += n
-		qr := FullUtxoRec(dat[off : off+le])
-		off += le
-		addback = append(addback, qr)
 	}
 
 	for _, rec := range addback {
@@ -720,12 +753,18 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 				}
 			}
 		}
+		vn := Serialize(rec, nil)
 		db.MapMutex[ind[0]].Lock()
-		db.HashMap[ind[0]][ind] = Serialize(rec, nil)
+		db.HashMap[ind[0]][ind] = vn
 		db.MapMutex[ind[0]].Unlock()
+		db.dataSize.Add(int64(len(*vn)))
+		if v != nil { // rec might have been pointing to its data, so do not free it any earlier
+			db.dataSize.Add(-int64(len(*v)))
+			Memory_Free(v)
+		}
 	}
 
-	//os.Remove(fn) - it may crash while test-doing the undo, so we keep this file just in case
+	// do not remove the undo file - it may crash while test-doing the undo, so we keep this file just in case
 	db.LastBlockHeight--
 	copy(db.LastBlockHash, newhash)
 	db.DirtyDB.Set()
@@ -991,7 +1030,7 @@ func (db *UnspentDB) GetStats() (s string) {
 	fmt.Fprintf(wr, " Last Block : %s @ %d\n", btc.NewUint256(db.LastBlockHash).String(),
 		db.LastBlockHeight)
 	fmt.Fprintf(wr, " Defrags:  Maps:%d (%d no) in %s (%d%% dels),  Relocations: %d recs\n",
-		db.mapDefragsCnt, db.mapNoDefragsCnt, db.mapDefragsTime.String(), 100*dels/hml,
+		db.mapDefragsCnt, db.mapNoDefragsCnt, db.mapDefragsTime.String(), 100*dels/max(1, hml),
 		db.recRelocateCnt.Load())
 	data, count, fprint := db.GetUTXOSize()
 	fmt.Fprintf(wr, " UTXO data size: %d bytes + (%d txs x %d) = %d bytes of footprint\n",
@@ -1023,12 +1062,15 @@ func (db *UnspentDB) PurgeUnspendable(all bool) {
 				}
 			}
 			if !spendable_found {
+				db.dataSize.Add(-int64(len(*v)))
 				Memory_Free(v)
 				delete(db.HashMap[k[0]], k)
 				db.DeletedRecords[k[0]]++
 				unspendable_txs++
 			} else if record_removed > 0 {
-				db.HashMap[k[0]][k] = Serialize(rec, nil)
+				vn := Serialize(rec, nil)
+				db.HashMap[k[0]][k] = vn
+				db.dataSize.Add(int64(len(*vn)) - int64(len(*v)))
 				Memory_Free(v)
 				unspendable_recs += record_removed
 			}
@@ -1044,7 +1086,9 @@ func (db *UnspentDB) PurgeUnspendable(all bool) {
 func (db *UnspentDB) GetUTXOSize() (data, count, footprint int) {
 	data = int(db.dataSize.Load())
 	for i := range db.HashMap {
+		db.MapMutex[i].RLock()
 		count += len(db.HashMap[i])
+		db.MapMutex[i].RUnlock()
 	}
 	footprint = data + count*DATA_SIZE_EXTRA_PER_RECORD
 	return

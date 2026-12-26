@@ -30,6 +30,11 @@
 * Client/WebUI: a transaction can be loaded only with a POST request - before, just a link on another website could load one to the mempool
 * Client/TextUI: command "cach" could crash the node, if executed during the chain sync
 * Client/Net: transactions loaded locally that have not been broadcast yet (and any that spend them) are no longer sent to the authenticated peers asking for our mempool ("getmp"), as they would announce them to the network
+* Client/TextUI: command "ss" was crashing the node, if executed after a restart and before fetching any new block; also "def" and "bchain", with the UTXO database still empty, and (rarely) "txdecode", "savetx" and "txlocal", which were reading the mempool without locking it; "undo" refuses to work if there is no undo data for the last block (it is not created when syncing the chain), instead of crashing the node
+* Client/TextUI: command "ban" bans the given peer (and drops the connection with it) - it was showing the agents' stats instead; "txrpurge" works without arguments and accepts both of them at once, as its help says
+* Lib/Utxo: when UTXO.db is corrupt and the data gets loaded from UTXO.old, the first saving no longer replaces UTXO.old with the corrupt file, which could leave no good copy at all, if interrupted
+* Lib/Utxo: undoing a block no longer leaks the memory of the removed and replaced records, nor spoils the shown size of the UTXO data (also after "purge")
+* Lib/chain: a block that cannot be decompressed (a corrupt file) is reported as an error each time, instead of being returned as empty when asked for again
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

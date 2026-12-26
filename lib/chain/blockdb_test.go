@@ -2,6 +2,7 @@ package chain
 
 import (
 	"bytes"
+	"os"
 	"testing"
 	"time"
 
@@ -244,4 +245,31 @@ func TestBlockDBWriteError(t *testing.T) {
 		}
 	}()
 	db.BlockAdd(2, makeTestBlock(2, 1000))
+}
+
+// TestBlockDBCorruptData checks that a block which cannot be decompressed always returns an error.
+func TestBlockDBCorruptData(t *testing.T) {
+	dir := t.TempDir() + "/"
+	opts := &BlockDBOpts{MaxCachedBlocks: 10, CompressOnDisk: true}
+	db, _ := openTestDB(t, dir, opts)
+	bl := makeTestBlock(1, 1000)
+	db.BlockAdd(1, bl)
+	db.Close()
+	dat, er := os.ReadFile(db.dat_fname(0, false))
+	if er != nil || len(dat) == 0 {
+		t.Fatal("no data file", er)
+	}
+	for i := range dat {
+		dat[i] = 0xff
+	}
+	if er = os.WriteFile(db.dat_fname(0, false), dat, 0600); er != nil {
+		t.Fatal(er)
+	}
+	db, _ = openTestDB(t, dir, opts)
+	defer db.Close()
+	for i := 0; i < 2; i++ {
+		if rec, _, er := db.BlockGetExt(bl.Hash); er == nil || rec != nil {
+			t.Error("no error at try", i)
+		}
+	}
 }

@@ -937,6 +937,17 @@ func DropPeer(conid uint32) {
 	}
 }
 
+// BanPeer is called from UI. It bans the peer and drops the connection with it, if there is any.
+func BanPeer(ad *peersdb.PeerAddr) {
+	Mutex_net.Lock()
+	v := OpenCons[ad.UniqID()]
+	Mutex_net.Unlock()
+	if v != nil {
+		v.DoS("FromUI")
+	}
+	ad.Ban("FromUI")
+}
+
 // GetMP() is called from UI, to force asking the given peer for its mempool
 func GetMP(conid uint32) {
 	if v := GetConnFromID(uint32(conid)); v != nil {

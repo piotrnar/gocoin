@@ -183,6 +183,20 @@ func show_addresses(par string) {
 	fmt.Println("Note: currently connected peers marked with *")
 }
 
+func ban_peer(par string) {
+	if par == "" {
+		fmt.Println("Specify IP[:port] of the peer")
+		return
+	}
+	ad, er := peersdb.NewAddrFromString(par, false)
+	if er != nil {
+		fmt.Println(par, er.Error())
+		return
+	}
+	network.BanPeer(ad)
+	fmt.Println("Banned", ad.Ip())
+}
+
 func unban_peer(par string) {
 	ps := strings.Split(par, " ")
 	for _, s := range ps {
@@ -222,7 +236,7 @@ func del_peer(par string) {
 
 func init() {
 	newUi("peeradd pa", false, add_peer, "Add a peer to the DB and mark it as alive: <host[:port]>")
-	newUi("peerban ban", false, show_node_stats, "Ban a peer: <IP[:port]>")
+	newUi("peerban ban", false, ban_peer, "Ban a peer: <IP[:port]>")
 	newUi("peerdel pd", false, del_peer, "Delete peer from the DB")
 	newUi("peers p", false, show_addresses, "Operation on pers database ('peers help' for help)")
 	newUi("peerstat ps", false, show_node_stats, "Shows Agent stats of known peers")

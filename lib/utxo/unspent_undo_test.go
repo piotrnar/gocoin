@@ -1,0 +1,178 @@
+package utxo
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/piotrnar/gocoin/lib/btc"
+)
+
+// contentOf returns copies of all the records, checking the size of the data on the way.
+func contentOf(t *testing.T, db *UnspentDB) (res map[UtxoKeyType]string) {
+	t.Helper()
+	var size int64
+	res = make(map[UtxoKeyType]string)
+	for i := range db.HashMap {
+		for k, v := range db.HashMap[i] {
+			res[k] = string(*v)
+			size += int64(len(*v))
+		}
+	}
+	if size != db.dataSize.Load() {
+		t.Error("data size is", db.dataSize.Load(), "but should be", size)
+	}
+	return
+}
+
+// TestUndoMemory checks that undoing a block restores the previous state, without leaving anything in memory.
+func TestUndoMemory(t *testing.T) {
+	for _, wallet := range []bool{false, true} {
+		a := useAllocator(t)
+		db := NewUnspentDb(&NewUnspentOpts{Dir: t.TempDir() + string(os.PathSeparator), Rescan: true})
+		if wallet {
+			db.CB.NotifyTxAdd = func(*UtxoRec) {}
+			db.CB.NotifyTxDel = func(*UtxoRec, []bool) {}
+		}
+		start := a.Allocs.Load()
+
+		newrec := func(id, height uint32, outs int) *UtxoRec {
+			rec := &UtxoRec{InBlock: height, Outs: make([]*UtxoTxOut, outs)}
+			binary.LittleEndian.PutUint32(rec.TxID[:], id*0x01010101)
+			for i := range rec.Outs {
+				rec.Outs[i] = &UtxoTxOut{Value: uint64(id), PKScr: bytes.Repeat([]byte{0x51}, 20+i)}
+			}
+			return rec
+		}
+		add := func(recs []*UtxoRec) func(int, *UtxoRec) bool {
+			return func(i int, rec *UtxoRec) bool {
+				*rec = *recs[i]
+				return true
+			}
+		}
+		var recs []*UtxoRec
+		for id := uint32(1); id <= 100; id++ {
+			recs = append(recs, newrec(id, 1, 3))
+		}
+		db.CommitBlockTxs(&BlockChanges{Height: 1, AddRec: add(recs), AddCnt: len(recs)}, make([]byte, 32))
+		before := contentOf(t, db)
+
+		// the second block spends all the outputs of the first 30 txs and one of the next 30
+		chg := &BlockChanges{Height: 2, UndoData: make(map[[32]byte]*UtxoRec)}
+		for i, rec := range recs[:60] {
+			outs := []bool{i < 30, true, i < 30}
+			undo := &UtxoRec{TxID: rec.TxID, InBlock: 1, Outs: make([]*UtxoTxOut, 3)}
+			for vout, spent := range outs {
+				if spent {
+					undo.Outs[vout] = rec.Outs[vout]
+				}
+			}
+			chg.UndoData[rec.TxID] = undo
+			chg.DeledTxs = append(chg.DeledTxs, SpentRec{Key: UtxoKeyType(rec.TxID[:]), Outs: outs})
+		}
+		bl := new(btc.Block)
+		var added []*UtxoRec
+		for id := uint32(101); id <= 140; id++ {
+			rec := newrec(id, 2, 2)
+			added = append(added, rec)
+			bl.Txs = append(bl.Txs, &btc.Tx{Hash: btc.Uint256{Hash: rec.TxID}, TxOut: make([]*btc.TxOut, 2)})
+		}
+		bl.Txs = append(bl.Txs, &btc.Tx{TxOut: make([]*btc.TxOut, 1)}) // it is not in the db (e.g. unspendable)
+		chg.AddRec, chg.AddCnt = add(added), len(added)
+		db.CommitBlockTxs(chg, bytes.Repeat([]byte{2}, 32))
+		if got := contentOf(t, db); len(got) != 100-30+40 {
+			t.Fatal("records after the block:", len(got))
+		}
+
+		// nothing may change, if there is no (proper) undo file
+		undo_fn := db.dir_undo + "2"
+		undo, _ := os.ReadFile(undo_fn)
+		for name, dat := range map[string][]byte{"missing": nil, "other block": append([]byte{9}, undo[1:]...),
+			"truncated": undo[:len(undo)-1], "short": undo[:20]} {
+			if os.Remove(undo_fn); dat != nil {
+				os.WriteFile(undo_fn, dat, 0600)
+			}
+			if db.CanUndo() == nil {
+				t.Error("undo possible with the file being", name)
+			}
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("no panic with the undo file being", name)
+					}
+				}()
+				db.UndoBlockTxs(bl, make([]byte, 32))
+			}()
+			if len(contentOf(t, db)) != 100-30+40 || db.LastBlockHeight != 2 {
+				t.Fatal("db changed with the undo file being", name)
+			}
+		}
+		os.WriteFile(undo_fn, undo, 0600)
+		if er := db.CanUndo(); er != nil {
+			t.Error(er)
+		}
+
+		db.UndoBlockTxs(bl, make([]byte, 32))
+		after := contentOf(t, db)
+		if len(after) != len(before) || db.LastBlockHeight != 1 {
+			t.Fatal("records after undoing the block:", len(after))
+		}
+		for k, v := range before {
+			if after[k] != v {
+				t.Fatal("record mismatch")
+			}
+		}
+		if n := a.Allocs.Load() - start; n != 100 {
+			t.Error("wallet:", wallet, "- records left in memory:", n-100)
+		}
+	}
+}
+
+// TestCorruptFileKeepsOld checks that a corrupt UTXO.db never replaces UTXO.old, being the only good copy.
+func TestCorruptFileKeepsOld(t *testing.T) {
+	useAllocator(t)
+	dir := t.TempDir() + string(os.PathSeparator)
+	newTestDB(dir, 60000).Close()
+	good, _ := os.ReadFile(dir + "UTXO.db")
+	os.Rename(dir+"UTXO.db", dir+"UTXO.old")
+	os.WriteFile(dir+"UTXO.db", good[:len(good)/2], 0600)
+
+	db := NewUnspentDb(&NewUnspentOpts{Dir: dir})
+	db.DirtyDB.Set()
+	UTXO_WRITING_TIME_TARGET = time.Hour
+	db.Save()
+	time.Sleep(50 * time.Millisecond)
+	db.AbortWriting()
+	db.lastFileClosed.Wait()
+	if dat, _ := os.ReadFile(dir + "UTXO.old"); !bytes.Equal(dat, good) {
+		t.Fatal("UTXO.old lost after an interrupted save")
+	}
+
+	UTXO_WRITING_TIME_TARGET = 0
+	save := func() {
+		db.DirtyDB.Set()
+		db.Save()
+		db.writingDone.Wait()
+		db.lastFileClosed.Wait()
+	}
+	save()
+	compareDBs(t, db, NewUnspentDb(&NewUnspentOpts{Dir: dir}))
+	if dat, _ := os.ReadFile(dir + "UTXO.old"); !bytes.Equal(dat, good) {
+		t.Fatal("UTXO.old should not be touched by the first save")
+	}
+	first, _ := os.ReadFile(dir + "UTXO.db")
+	save() // back to normal
+	if dat, _ := os.ReadFile(dir + "UTXO.old"); !bytes.Equal(dat, first) {
+		t.Fatal("UTXO.old should be the previous UTXO.db")
+	}
+}
+
+func TestStatsOfEmptyDB(t *testing.T) {
+	db := NewUnspentDb(&NewUnspentOpts{Dir: t.TempDir() + string(os.PathSeparator), Rescan: true})
+	db.LastBlockHash = make([]byte, 32)
+	if db.GetStats() == "" {
+		t.Error("no stats")
+	}
+}

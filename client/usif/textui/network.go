@@ -317,13 +317,14 @@ func sync_stats(par string) {
 
 	max_blocks_at_once := common.Get(&common.CFG.Net.MaxBlockAtOnce)
 	fmt.Print("\t")
-	for i := uint32(0); i < max_blocks_at_once; i++ {
-		cnt := network.Fetc.C[i]
-		if cnt == 0 {
+	network.MutexRcv.Lock()
+	for i, cnt := range network.Fetc.C { // it is empty before asking for the first block
+		if cnt == 0 || i >= int(max_blocks_at_once) {
 			break
 		}
 		fmt.Printf("  C%d:%d", i, cnt)
 	}
+	network.MutexRcv.Unlock()
 	fmt.Println()
 
 	print_fetch_counters()

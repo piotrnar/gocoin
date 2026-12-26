@@ -526,6 +526,10 @@ func purge_utxo(par string) {
 }
 
 func undo_block(par string) {
+	if er := common.BlockChain.Unspent.CanUndo(); er != nil {
+		fmt.Println("The last block cannot be undone:", er.Error())
+		return
+	}
 	fmt.Println("Undoing block...")
 	if par == "slow" {
 		fmt.Println("Slow mode ON")

@@ -137,8 +137,8 @@ func sort_test(par string) {
 	fmt.Println("All lists have", len(tx1), "txs each")
 
 	v1 := txpool.VerifyMempoolSort(tx1)
-	v2 := txpool.VerifyMempoolSort(tx1)
-	v3 := txpool.VerifyMempoolSort(tx1)
+	v2 := txpool.VerifyMempoolSort(tx2)
+	v3 := txpool.VerifyMempoolSort(tx3)
 	if v1 || v2 || v3 {
 		fmt.Println("1st list verify error:", v1)
 		fmt.Println("2nd list verify error:", v2)

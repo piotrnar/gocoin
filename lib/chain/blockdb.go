@@ -603,6 +603,7 @@ func (db *BlockDB) BlockGetInternal(hash *btc.Uint256, do_not_cache bool) (cache
 			bl, _ = snappy.Decode(nil, bl)
 			if bl == nil {
 				e = errors.New("snappy.Decode() failed")
+				return // do not put it in the cache
 			}
 		} else {
 			gz, _ := gzip.NewReader(bytes.NewReader(bl))

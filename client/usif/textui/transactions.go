@@ -112,6 +112,8 @@ func local_tx(par string) {
 		return
 	}
 	local := len(ps) == 1 || ps[1] != "0"
+	txpool.TxMutex.Lock()
+	defer txpool.TxMutex.Unlock()
 	if tx := txpool.TransactionsToSend[txid.BIdx()]; tx != nil {
 		if tx.Local != local {
 			tx.Local = local
@@ -135,8 +137,12 @@ func decode_tx(pars string) {
 	if len(ps) > 1 {
 		par = ps[1]
 	}
+	// Other threads are using these maps all the time, so reading them without the mutex could crash the node.
+	// Do not keep it locked for DecodeTx(), as it also needs it.
+	txpool.TxMutex.Lock()
 	t2s := txpool.TransactionsToSend[txid.BIdx()]
 	txr := txpool.TransactionsRejected[txid.BIdx()]
+	txpool.TxMutex.Unlock()
 	if t2s == nil && txr == nil {
 		fmt.Println("No such transaction ID in the memory pool.")
 		return
@@ -205,6 +211,7 @@ func save_tx(par string) {
 	}
 	var tx *btc.Tx
 
+	txpool.TxMutex.Lock()
 	if t2s := txpool.TransactionsToSend[txid.BIdx()]; t2s != nil {
 		tx = t2s.Tx
 	} else {
@@ -212,6 +219,7 @@ func save_tx(par string) {
 			tx = txr.Tx
 		}
 	}
+	txpool.TxMutex.Unlock()
 	if tx != nil {
 		fn := tx.Hash.String() + ".tx"
 		os.WriteFile(fn, tx.Raw, 0600)
@@ -304,11 +312,14 @@ func txr_purge(par string) {
 	var commit bool
 	ss := strings.Split(par, " ")
 	for _, s := range ss {
+		if s == "" {
+			continue
+		}
 		if s == "commit" {
 			commit = true
 			continue
 		}
-		if tmp, er := strconv.ParseUint(par, 10, 64); er == nil {
+		if tmp, er := strconv.ParseUint(s, 10, 32); er == nil {
 			minage = time.Duration(tmp) * time.Minute
 		} else {
 			fmt.Println("Argument must be either commit or a positive integer")
