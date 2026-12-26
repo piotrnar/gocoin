@@ -1065,3 +1065,4 @@ html[data-theme="dark"][data-text="large"] { --text-2: #b9c3d2; --text-3: #9aa6b
 
 /* keep the buttons visible, when the table does not fit in the window */
 table.netcons :is(td, th):last-child { position: sticky; right: 0; background: var(--surface); }
+table.netcons th:last-child { background: var(--surface-2); }

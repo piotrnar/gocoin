@@ -60,6 +60,7 @@
 
 <div class="panel-body" style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line)">
 	<label class="tgl"><input type="checkbox" id="stat_freeze" onchange="freeze_stats()"><i></i> Freeze table</label>
+	<input type="button" value="Refresh" title="Refresh the table and freeze it" onclick="refresh_conns()" class="btn-sm btn-strong">
 	<label class="tgl"><input type="checkbox" id="hide_incoming_cb" onchange="switch_hidden(this)"><i></i> Hide incoming <img class="incoming" alt=""></label>
 	<label class="tgl"><input type="checkbox" id="hide_outgoing_cb" onchange="switch_hidden(this)"><i></i> Hide outgoing <img class="outgoing" alt=""></label>
 	<span style="flex:1"></span>
@@ -81,12 +82,12 @@
 	<th class="dbg">Sent
 	<th width="60" align="right" onclick="sort_conns('in')" data-sort="in">In
 	<th width="60" align="right" onclick="sort_conns('out')" data-sort="out">Out
-	<th colspan="3" align="right" onclick="sort_conns('ver')" data-sort="ver">Node version</th>
+	<th colspan="3" align="center" onclick="sort_conns('ver')" data-sort="ver">Node version</th>
 	<th width="60" colspan="2" title="Received / In Progress" align="right" onclick="sort_conns('blk')" data-sort="blk">Blocks
 	<th align="right" onclick="sort_conns('txs')" data-sort="txs">Txs
 	<th class="dbg" title="Bytes waiting to be sent">ToSend
 	<th class="dbg" title="Max bytes waiting to be sent">MaxSend
-	<th class="r"><button type="button" class="act" title="Refresh the table and freeze it" onclick="refresh_conns()"><img class="refresh" alt="">Refresh</button>
+	<th>
 </tr>
 </table>
 </div>
