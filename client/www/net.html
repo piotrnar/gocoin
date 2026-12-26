@@ -63,7 +63,8 @@
 	<label class="tgl"><input type="checkbox" id="hide_incoming_cb" onchange="switch_hidden(this)"><i></i> Hide <img class="incoming"></label>
 	<label class="tgl"><input type="checkbox" id="hide_outgoing_cb" onchange="switch_hidden(this)"><i></i> Hide <img class="outgoing"></label>
 	<span style="flex:1"></span>
-	<div class="chips">
+	<input type="text" id="conns_filter" placeholder="Filter by IP or version" title="Only show peers with this text in their address or user agent" oninput="show_connections()" style="width:200px" spellcheck="false">
+	<div class="chips" title="You can also click on the table's headers">
 		<label class="chip"><input type="radio" name="net_list_order" id="net_list_order_sp" onchange="switch_order_type()"><span>Sort by speed</span></label>
 		<label class="chip"><input type="radio" name="net_list_order" id="net_list_order_id" onchange="switch_order_type()"><span>Sort by age</span></label>
 	</div>
@@ -72,17 +73,17 @@
 <div class="panel-body flush tscroll">
 <table class="netcons bord" width="100%" id="netcons">
 <tr>
-	<th width="30" align="right">ID
-	<th width="80" align="right">Age
-	<th width="130" colspan="2" align="right">Peer address
-	<th width="20" align="right">Ping
+	<th width="30" align="right" onclick="sort_conns('id')" data-sort="id">ID
+	<th width="80" align="right" onclick="sort_conns('age')" data-sort="age">Age
+	<th width="130" colspan="2" align="right" onclick="sort_conns('ip')" data-sort="ip">Peer address
+	<th width="20" align="right" onclick="sort_conns('ping')" data-sort="ping">Ping
 	<th class="dbg">Rcvd
 	<th class="dbg">Sent
-	<th width="60" align="right">In
-	<th width="60" align="right">Out
-	<th colspan="3" align="right">Node version</th>
-	<th width="60" colspan="2" title="Received / In Progress" align="right">Blocks
-	<th align="right">Txs
+	<th width="60" align="right" onclick="sort_conns('in')" data-sort="in">In
+	<th width="60" align="right" onclick="sort_conns('out')" data-sort="out">Out
+	<th colspan="3" align="right" onclick="sort_conns('ver')" data-sort="ver">Node version</th>
+	<th width="60" colspan="2" title="Received / In Progress" align="right" onclick="sort_conns('blk')" data-sort="blk">Blocks
+	<th align="right" onclick="sort_conns('txs')" data-sort="txs">Txs
 	<th class="dbg" title="Bytes waiting to be sent">ToSend
 	<th class="dbg" title="Max bytes waiting to be sent">MaxSend
 	<th class="r"><img title="Refresh table" class="refresh" onclick="refresh_conns()">
@@ -220,7 +221,7 @@ function switch_hidden(cb) {
 		}
 	}
 	hide_peer_info()
-	refreshconnections(false)
+	show_connections()
 	return false
 }
 
@@ -389,242 +390,305 @@ function net_getmp(id) {
 	})
 }
 
+var last_conns = null // the most recent list, in the order that came from the node
+var conns_timer = null
+var conns_sort = '', conns_sort_desc = false // set by clicking on the table's headers
+
+function ip2sort(ip) {
+	return ip.split(/[.:]/).map(function(v) { return leftpad(v, '0', 5) }).join('')
+}
+
+// what to sort by, and whether to start from the highest value
+const conns_sort_keys = {
+	id   : [function(c) { return c.ID }, false],
+	age  : [function(c) { return -Date.parse(c.ConnectedAt) }, true],
+	ip   : [function(c) { return ip2sort(c.PeerIp) }, false],
+	ping : [function(c) { return c.AveragePing }, false],
+	in   : [function(c) { return c.BytesReceived }, true],
+	out  : [function(c) { return c.BytesSent }, true],
+	ver  : [function(c) { return c.Agent.toLowerCase() }, false],
+	blk  : [function(c) { return c.BlocksReceived }, true],
+	txs  : [function(c) { return c.TxsReceived }, true]
+}
+
+// first click: sort by this column, second: reverse the order, third: back to the default order
+function sort_conns(col) {
+	var def_desc = conns_sort_keys[col][1]
+	if (conns_sort != col) {
+		conns_sort = col
+		conns_sort_desc = def_desc
+	} else if (conns_sort_desc == def_desc) {
+		conns_sort_desc = !def_desc
+	} else {
+		conns_sort = ''
+	}
+	show_connections()
+}
+
+function conns_to_show() {
+	var cs = last_conns.slice()
+	if (conns_sort != '') {
+		var key = conns_sort_keys[conns_sort][0], dir = conns_sort_desc ? -1 : 1
+		cs.sort(function(a,b) {
+			var x = key(a), y = key(b)
+			return x<y ? -dir : x>y ? dir : a.ID-b.ID
+		})
+	} else if (net_list_order_id.checked) {
+		cs.sort(function(a,b) { return a.ID-b.ID })
+	}
+	return cs
+}
+
 function refreshconnections(force) {
 	if (!force && stat_freeze.checked) {
 		return
 	}
 
+	// always have only one refresh scheduled, no matter how many times it has been forced
+	function next_refresh(ms) {
+		clearTimeout(conns_timer)
+		conns_timer = setTimeout(refreshconnections, ms, false)
+	}
+
 	if (loading_new_rawdivon) {
-		setTimeout('refreshconnections(false)', 2500)
+		next_refresh(2500)
 		return
 	}
 
 	var aj = ajax()
 	aj.onerror=function() {
-		setTimeout('refreshconnections(false)', 5000)
+		next_refresh(5000)
 	}
 	aj.onload=function() {
 		try {
-			var cs = JSON.parse(aj.responseText)
-
-			if (net_list_order_id.checked) {
-				cs.sort(function(a,b){
-					return (a.ID>b.ID) ? 1 : -1;
-				})
-			}
-
-			while (netcons.rows.length>1) netcons.deleteRow(1)
-
-			var ins=0, outs=0
-			var id_found = false
-
-			for (var i=0; i<cs.length; i++) {
-				if (cs[i].Incomming) {
-					ins++
-					if (hide_incoming_cb.checked) continue
-				} else {
-					outs++
-					if (hide_outgoing_cb.checked) continue
-				}
-
-				var td, row = netcons.insertRow(-1)
-				var id = cs[i].ID
-
-				if (curr_monitor_id==id) {
-					update_connection_info(cs[i])
-					id_found = true
-				}
-
-				row.id = id
-				row.className = 'hov small'
-
-				// id
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.className = 'nodeid'
-				td.innerHTML = '&nbsp;<b>'+id+'</b>&nbsp;'
-
-
-				// age
-				td = row.insertCell(-1)
-				td.noWrap = true
-				td.style.textAlign = 'right'
-				if (cs[i].ConnectedAt.substr(0,4)!="0001" && typeof(time_now)=="number") {
-					var secs = time_now - parseInt(Date.parse(cs[i].ConnectedAt)/1000)
-					if (secs<0)  secs = 0
-					if (secs<120) {
-						td.innerHTML = (secs/60).toFixed(1) + ' min'
-					} else {
-						td.innerHTML = period2str( secs )
-					}
-				}
-
-				// addr
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.innerHTML = cs[i].PeerIp
-				td.title = "Click to copy"
-				td.className = 'hand'
-				td["text2copy"] = cs[i].PeerIp
-				td.addEventListener("click", copyonclick)
-
-				// direction
-				td = row.insertCell(-1)
-				if (cs[i].Incomming) {
-					td.innerHTML = "<img class=\"incoming\">"
-				} else {
-					td.innerHTML = "<img class=\"outgoing\">"
-				}
-
-				// ping
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.innerHTML = '<i>'+cs[i].AveragePing+'&nbsp;ms</i>'
-
-				// last_cmd_rcvd
-				td = row.insertCell(-1)
-				td.className = 'dbg mono'
-				td.title = cs[i].LastBtsRcvd
-				td.innerText = cs[i].LastCmdRcvd
-
-				// last_cmd_sent
-				td = row.insertCell(-1)
-				td.className = 'dbg mono'
-				td.title = cs[i].LastBtsSent
-				td.innerText = cs[i].LastCmdSent
-
-				// total_rcvd
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				td.innerHTML = bignum(cs[i].BytesReceived)+'B'
-
-				// total_sent
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				td.innerHTML = bignum(cs[i].BytesSent)+'B'
-
-				// node_version
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.innerHTML = cs[i].Version
-				td.title = 'Services : 0x' + cs[i].Services.toString(16)
-
-				//Flags: X-compact blocks,  W - SegWit
-				td = row.insertCell(-1)
-				td.className = 'bold'
-				td.style.textAlign = 'center'
-				var s = ''
-				if (cs[i].Services&1)  s += 'N'
-				else  if (cs[i].Services&0x400)  s += 'n'
-				if (cs[i].SendHeaders) s += 'H'
-				if (cs[i].Services&4) s += 'B'
-				if (cs[i].SendCmpctVer) {
-					s += cs[i].SendCmpctVer
-					if (cs[i].HighBandwidth)  s += '+'
-				}
-				if (cs[i].Services&8)  s += 'W'
-				if (cs[i].Services&0x10)  s += 'X'
-				if (cs[i].DoNotRelayTxs)  s += 'O'
-				if (cs[i].Services&0x800)  s += 'E'
-				td.innerText = s
-
-				// user agent
-				td = row.insertCell(-1)
-				td.style.overay = 'auto'
-				td.className = 'agent'
-				td.title = td.innerText = cs[i].Agent//.substr(0,20)
-
-				// blocks received
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				if (cs[i].BlocksReceived>0) td.innerHTML = cs[i].BlocksReceived
-
-				// blocks in progress
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				if (cs[i].BlocksInProgress>0) {
-					td.innerHTML = cs[i].BlocksInProgress + ( cs[i].GetHeadersInProgress ? '*' : '')
-				} else if (cs[i].GetHeadersInProgress) {
-					td.innerHTML = '*'
-				}
-
-				/*
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				td.innerHTML = cs[i].TotalNewHeadersCount
-
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.innerHTML = cs[i].LastHeadersEmpty
-				td.title = cs[i].LastHeadersHeightAsk
-				*/
-
-				td = row.insertCell(-1)
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				if (cs[i].TxsReceived!=0) td.innerText = cs[i].TxsReceived + ( cs[i].GetMPInProgress ? '..' : '' )
-				//td.innerText = cs[i].NewAddrsRcvd
-
-				td = row.insertCell(-1)
-				td.className = "dbg"
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				if (cs[i].BytesToSend>0) td.innerHTML = cs[i].BytesToSend
-
-				td = row.insertCell(-1)
-				td.className = "dbg"
-				td.style.textAlign = 'right'
-				td.noWrap = true
-				td.innerHTML = cs[i].MaxSentBufSize
-
-				// action icons
-				var peer_ip = cs[i].PeerIp.split(':')[0]
-				td = row.insertCell(-1)
-				td.className = "r nw"
-				td.innerHTML = ' <img title="Drop this connection and ban peer" class="del" onclick="net_drop('+id+')"> ' +
-					'<img title="Connection Details" class="info" onclick="show_info('+id+')"> '
-				if ( cs[i].IsGocoin && !cs[i].GetMPInProgress ) {
-					var img = document.createElement('img');
-					img.className = "request"
-					img.title = "Request missing transactions"
-					img["connid"] = id
-					img.addEventListener("click", function(e) {
-						net_getmp(e.srcElement["connid"])
-						e.stopPropagation()
-					})
-					td.insertBefore(img, td.firstChild)
-				}
-
-				if (cs[i].Authorized) {
-					row.classList.add("secure")
-				} else if (cs[i].IsSpecial) {
-					row.classList.add("special")
-				} else if (cs[i].HasImmunity) {
-					row.classList.add("immune")
-				} else {
-					row.classList.add("normal")
-				}
-			}
-
-			if (curr_monitor_id!=-1 && !id_found) {
-				//console.log(curr_monitor_id, "not found - hide")
-				hide_peer_info()
-			}
-
-			in_connections.innerText = ins
-			out_connections.innerText = outs
+			last_conns = JSON.parse(aj.responseText)
+			show_connections()
 		} catch(e) {
 			console.log(e)
 		}
-		setTimeout('refreshconnections(false)', 2500)
+		next_refresh(2500)
 	}
 	aj.open("GET","netcon.json",true)
 	aj.send(null)
+}
+
+function show_connections() {
+	if (last_conns==null) return
+	var cs = conns_to_show()
+	var filter = conns_filter.value.trim().toLowerCase()
+
+	netcons.querySelectorAll('th[data-sort]').forEach(function(th) {
+		var on = th.getAttribute('data-sort')==conns_sort
+		th.classList.toggle('sort-up', on && !conns_sort_desc)
+		th.classList.toggle('sort-down', on && conns_sort_desc)
+	})
+
+	while (netcons.rows.length>1) netcons.deleteRow(1)
+
+	var ins=0, outs=0
+	var id_found = false
+
+	for (var i=0; i<cs.length; i++) {
+		if (cs[i].Incomming) {
+			ins++
+			if (hide_incoming_cb.checked) continue
+		} else {
+			outs++
+			if (hide_outgoing_cb.checked) continue
+		}
+
+		var id = cs[i].ID
+		if (curr_monitor_id==id) {
+			update_connection_info(cs[i])
+			id_found = true
+		}
+		if (filter!='' && (cs[i].PeerIp+' '+cs[i].Agent).toLowerCase().indexOf(filter)==-1) continue
+
+		var td, row = netcons.insertRow(-1)
+
+		row.id = id
+		row.className = 'hov small'
+
+		// id
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.className = 'nodeid'
+		td.innerHTML = '&nbsp;<b>'+id+'</b>&nbsp;'
+
+
+		// age
+		td = row.insertCell(-1)
+		td.noWrap = true
+		td.style.textAlign = 'right'
+		if (cs[i].ConnectedAt.substr(0,4)!="0001" && typeof(time_now)=="number") {
+			var secs = time_now - parseInt(Date.parse(cs[i].ConnectedAt)/1000)
+			if (secs<0)  secs = 0
+			if (secs<120) {
+				td.innerHTML = (secs/60).toFixed(1) + ' min'
+			} else {
+				td.innerHTML = period2str( secs )
+			}
+		}
+
+		// addr
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.innerHTML = cs[i].PeerIp
+		td.title = "Click to copy"
+		td.className = 'hand'
+		td["text2copy"] = cs[i].PeerIp
+		td.addEventListener("click", copyonclick)
+
+		// direction
+		td = row.insertCell(-1)
+		if (cs[i].Incomming) {
+			td.innerHTML = "<img class=\"incoming\">"
+		} else {
+			td.innerHTML = "<img class=\"outgoing\">"
+		}
+
+		// ping
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.innerHTML = '<i>'+cs[i].AveragePing+'&nbsp;ms</i>'
+
+		// last_cmd_rcvd
+		td = row.insertCell(-1)
+		td.className = 'dbg mono'
+		td.title = cs[i].LastBtsRcvd
+		td.innerText = cs[i].LastCmdRcvd
+
+		// last_cmd_sent
+		td = row.insertCell(-1)
+		td.className = 'dbg mono'
+		td.title = cs[i].LastBtsSent
+		td.innerText = cs[i].LastCmdSent
+
+		// total_rcvd
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		td.innerHTML = bignum(cs[i].BytesReceived)+'B'
+
+		// total_sent
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		td.innerHTML = bignum(cs[i].BytesSent)+'B'
+
+		// node_version
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.innerHTML = cs[i].Version
+		td.title = 'Services : 0x' + cs[i].Services.toString(16)
+
+		//Flags: X-compact blocks,  W - SegWit
+		td = row.insertCell(-1)
+		td.className = 'bold'
+		td.style.textAlign = 'center'
+		var s = ''
+		if (cs[i].Services&1)  s += 'N'
+		else  if (cs[i].Services&0x400)  s += 'n'
+		if (cs[i].SendHeaders) s += 'H'
+		if (cs[i].Services&4) s += 'B'
+		if (cs[i].SendCmpctVer) {
+			s += cs[i].SendCmpctVer
+			if (cs[i].HighBandwidth)  s += '+'
+		}
+		if (cs[i].Services&8)  s += 'W'
+		if (cs[i].Services&0x10)  s += 'X'
+		if (cs[i].DoNotRelayTxs)  s += 'O'
+		if (cs[i].Services&0x800)  s += 'E'
+		td.innerText = s
+
+		// user agent
+		td = row.insertCell(-1)
+		td.style.overay = 'auto'
+		td.className = 'agent'
+		td.title = td.innerText = cs[i].Agent//.substr(0,20)
+
+		// blocks received
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		if (cs[i].BlocksReceived>0) td.innerHTML = cs[i].BlocksReceived
+
+		// blocks in progress
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		if (cs[i].BlocksInProgress>0) {
+			td.innerHTML = cs[i].BlocksInProgress + ( cs[i].GetHeadersInProgress ? '*' : '')
+		} else if (cs[i].GetHeadersInProgress) {
+			td.innerHTML = '*'
+		}
+
+		/*
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		td.innerHTML = cs[i].TotalNewHeadersCount
+
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.innerHTML = cs[i].LastHeadersEmpty
+		td.title = cs[i].LastHeadersHeightAsk
+		*/
+
+		td = row.insertCell(-1)
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		if (cs[i].TxsReceived!=0) td.innerText = cs[i].TxsReceived + ( cs[i].GetMPInProgress ? '..' : '' )
+		//td.innerText = cs[i].NewAddrsRcvd
+
+		td = row.insertCell(-1)
+		td.className = "dbg"
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		if (cs[i].BytesToSend>0) td.innerHTML = cs[i].BytesToSend
+
+		td = row.insertCell(-1)
+		td.className = "dbg"
+		td.style.textAlign = 'right'
+		td.noWrap = true
+		td.innerHTML = cs[i].MaxSentBufSize
+
+		// action icons
+		var peer_ip = cs[i].PeerIp.split(':')[0]
+		td = row.insertCell(-1)
+		td.className = "r nw"
+		td.innerHTML = ' <img title="Drop this connection and ban peer" class="del" onclick="net_drop('+id+')"> ' +
+			'<img title="Connection Details" class="info" onclick="show_info('+id+')"> '
+		if ( cs[i].IsGocoin && !cs[i].GetMPInProgress ) {
+			var img = document.createElement('img');
+			img.className = "request"
+			img.title = "Request missing transactions"
+			img["connid"] = id
+			img.addEventListener("click", function(e) {
+				net_getmp(e.srcElement["connid"])
+				e.stopPropagation()
+			})
+			td.insertBefore(img, td.firstChild)
+		}
+
+		if (cs[i].Authorized) {
+			row.classList.add("secure")
+		} else if (cs[i].IsSpecial) {
+			row.classList.add("special")
+		} else if (cs[i].HasImmunity) {
+			row.classList.add("immune")
+		} else {
+			row.classList.add("normal")
+		}
+	}
+
+	if (curr_monitor_id!=-1 && !id_found) {
+		//console.log(curr_monitor_id, "not found - hide")
+		hide_peer_info()
+	}
+
+	in_connections.innerText = ins
+	out_connections.innerText = outs
 }
 
 function switch_debug_mode() {
@@ -682,8 +746,8 @@ function draw_chart() {
 				tot_ul += cs.UL[i]
 			}
 
-			plot_data[0].label = 'Download kB/s (avg ' + (tot_dl / 256e3).toFixed(1) + ')'
-			plot_data[1].label = 'Upload kB/s (avg ' + (tot_ul / 256e3).toFixed(1) + ')'
+			plot_data[0].label = 'Download kB/s (avg ' + (tot_dl / 200e3).toFixed(1) + ')'
+			plot_data[1].label = 'Upload kB/s (avg ' + (tot_ul / 200e3).toFixed(1) + ')'
 			$("#chart").data("last_plot", [plot_data, plot_options])
 
 			$.plot($("#chart"), plot_data, plot_options)
@@ -773,7 +837,8 @@ function switch_order_type() {
 	} else {
 		localStorage.setItem("net_order", "id")
 	}
-	refreshconnections(true)
+	conns_sort = ''
+	show_connections()
 }
 function remember_info_setting() {
 	var mod = localStorage.getItem("net_order")
@@ -790,7 +855,7 @@ function remember_info_setting() {
 	}
 }
 remember_info_setting()
-switch_order_type()
+refreshconnections(true)
 switch_debug_mode()
 draw_chart()
 refreshbwinfo()

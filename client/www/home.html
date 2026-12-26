@@ -4,6 +4,18 @@
 <script type="text/javascript" src="static/jquery.flot.crosshair.js"></script>
 <script type="text/javascript" src="static/feeschart.js"></script>
 
+<div class="panel" id="sync_panel" style="display:none">
+<div class="panel-head" style="align-items:baseline">
+	<h2>Synchronizing the chain</h2>
+	<div class="stat-row">
+		<span><b id="sync_perc"></b></span>
+		<span><b id="sync_left"></b> blocks left</span>
+		<span id="sync_speed_span" title="Average of the last minute. Bigger blocks take longer, so this is only a rough estimate."><b id="sync_speed"></b> blocks/min, about <b id="sync_eta"></b> to go</span>
+	</div>
+</div>
+<div class="panel-body"><div class="progress"><i id="sync_bar"></i></div></div>
+</div>
+
 <div class="panel">
 <div class="panel-head">
 	<h2>Recent blocks</h2>
@@ -374,13 +386,37 @@ blno.addEventListener("lastblock", function(e) {
 		last_block_version.innerText = '0x' + leftpad(stat.Version.toString(16),  '0',  8)
 		draw_chart()
 	}
-	var ago = stat.Time_now - stat.Received
-	if (ago<120) {
-		last_block_received.innerText = ago + ' sec ago'
-	} else if (ago<2*3600) {
-		last_block_received.innerText = (ago/60.0).toFixed(1) + ' min ago'
-	}
+	last_block_received.innerText = period2str(Math.max(0, stat.Time_now - stat.Received)) + ' ago'
+	last_block_received.title = tim2str(stat.Received)
+	show_sync_progress(stat)
 })
+
+var sync_history = [] // [time, height] from the last minute
+
+function show_sync_progress(stat) {
+	var left = stat.LastHeaderHeight - stat.Height
+	if (stat.BlockChainSynchronized || left<=0) {
+		sync_panel.style.display = 'none'
+		sync_history = []
+		return
+	}
+	// round it down, so it does not show 100% before the end
+	var perc = Math.floor(10000 * stat.Height / stat.LastHeaderHeight) / 100
+	sync_perc.innerText = perc.toFixed(2) + '%'
+	sync_bar.style.width = perc + '%'
+	sync_left.innerText = left.toLocaleString()
+
+	sync_history.push([stat.Time_now, stat.Height])
+	while (stat.Time_now - sync_history[0][0] > 60) sync_history.shift()
+	var secs = stat.Time_now - sync_history[0][0]
+	var speed = secs>=5 ? (stat.Height - sync_history[0][1]) / secs : 0 // blocks per second
+	sync_speed_span.style.display = speed>0 ? '' : 'none'
+	if (speed>0) {
+		sync_speed.innerText = Math.round(60*speed).toLocaleString()
+		sync_eta.innerText = period2str(Math.round(left/speed))
+	}
+	sync_panel.style.display = 'block'
+}
 
 </script>
 

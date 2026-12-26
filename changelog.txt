@@ -42,6 +42,9 @@
 * Client/RPC: "submitblock" returns null (not an empty string) for an accepted block, as BIP22 says, and incorrect or too short block data gives a proper error, instead of no response
 * Client/Net: peers can no longer find out what is in our mempool by asking for transactions - they only get the ones that we have announced to them (and their unconfirmed parents), while any other requests are ignored, without responding "notfound"; before, anyone knowing the ID could even get a transaction loaded locally that has not been broadcast yet
 * Client/Net: a transaction broadcast by the user, but not routed automatically (e.g. because of its unconfirmed parents or a low fee), is now sent to the peers that ask for it, after being announced to them
+* Client/WebUI/Network: the connections can be sorted by any column (click on its header) and filtered by address or version; sorting or hiding peers no longer makes the page ask the node for the list more and more often, with each click; fixed the average speeds shown on the chart, which were over 20% too low
+* Client/WebUI/Home: progress of the chain synchronization is shown (with the number of blocks left, the current speed and the estimated time); the time since the last block no longer stops being updated after 2 hours
+* Client/WebUI/Stats: the counters can be filtered by name
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

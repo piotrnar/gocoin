@@ -10,6 +10,7 @@
 		<input type="checkbox" id="cnts_combine_groups" onchange="type_changed()"><i></i> Combine groups
 	</label>
 	<div class="panel-tools">
+		<input type="text" id="cnts_filter" placeholder="Filter by name" oninput="apply_filter()" style="width:180px" spellcheck="false">
 		<div class="chips">
 			<label class="chip" title="Show generic counters"><input type="radio" name="cnts_type" id="cnts_type_gen" onchange="type_changed()" checked><span>Generic</span></label>
 			<label class="chip" title="Show network counters"><input type="radio" name="cnts_type" id="cnts_type_net" onchange="type_changed()"><span>Network</span></label>
@@ -66,6 +67,7 @@
 
 <style>
 .cnt-grid { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:16px; align-items:start; }
+tr.cnt_nomatch { display:none !important; }
 .cnt-grid > .panel { margin-bottom:16px; }
 .cnt-grid table { font-size:12px; }
 .cnt-grid td.gennam { color: var(--text-2); }
@@ -92,6 +94,14 @@ function type_changed() {
 		cnts_combine_groups.disabled = true
 	}
 
+}
+
+// hides the counters that do not have the given text in their names
+function apply_filter() {
+	var filter = cnts_filter.value.trim().toLowerCase()
+	counters_table.querySelectorAll('td.gennam, td.netnam').forEach(function(td) {
+		td.parentNode.classList.toggle('cnt_nomatch', td.innerText.toLowerCase().indexOf(filter)==-1)
+	})
 }
 
 function group_only(s) {
@@ -239,6 +249,7 @@ function ref_counters() {
 			while (tab_net.rows.length > cts.net.length + 2) {
 				tab_net.deleteRow(tab_net.rows.length-2)
 			}
+			apply_filter()
 			nocounters_message.style.display='none'
 			counters_table.style.display='block'
 		} catch(e) {

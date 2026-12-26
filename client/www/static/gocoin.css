@@ -473,12 +473,17 @@ table.bord th, table.data th {
 .panel table.bord th, .panel table.data th { border-top: 0; }
 table.bord th[onclick], table.data th[onclick], th.hand { cursor: pointer; }
 table.bord th[onclick]:hover, table.data th[onclick]:hover, th.hand:hover { color: var(--text); background: var(--hover); }
+th.sort-up::after { content: " \25B4"; color: var(--accent); }
+th.sort-down::after { content: " \25BE"; color: var(--accent); }
 table.bord td, table.data td { border-bottom: 1px solid var(--line); }
 table.bord tr:last-child td, table.data tr:last-child td { border-bottom: 0; }
 table.bord tr, table.data tr { border-left: 3px solid transparent; }
 
 table.bord th[align="right"], table.data th[align="right"] { text-align: right; }
 table.bord th[align="center"], table.data th[align="center"] { text-align: center; }
+
+.progress { height: 8px; border-radius: 4px; background: var(--bg-2); overflow: hidden; }
+.progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .5s; }
 
 caption {
 	caption-side: top;

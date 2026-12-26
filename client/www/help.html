@@ -52,6 +52,10 @@ A chart of the recently received blocks. Choose what to plot: <b>Average SPB</b>
 <b>Transactions</b> or <b>Weight</b>. Tick <b>bl. avg</b> to add a moving average line
 and <b>Non-Monetary %</b> to see how much of the block space is taken by Non-Monetary transactions (Ordinal Inscriptions, Runes).
 
+<h3>Synchronizing the chain</h3>
+Only shown while the node is catching up with the network: how far it is, how many blocks are left
+and roughly how long it is going to take at the current speed.
+
 <h3>Last Block / Network / Node</h3>
 Details of the most recently accepted block, the current bandwidth and connection counters,
 your external IP, plus the node's uptime, memory usage and the state of the transaction memory pool.<br>
@@ -166,7 +170,8 @@ The download and upload speed over time. Change <b>Resolution</b> to zoom in or 
 <h3>Connections table</h3>
 One row per peer, with its address, age, ping, traffic counters, version and the number of blocks and transactions exchanged.<br>
 Tick <b>Freeze table</b> to stop it from updating while you read it, hide the incoming or the outgoing peers,
-and sort the list by speed or by age.<br>
+and sort the list by speed or by age. Click on a column's header to sort by it (again to reverse the order, and once more to go back).<br>
+Type in the <b>Filter</b> box to only show the peers with the given text in their address or version.<br>
 &bull; <img class="info" valign="bottom"> shows the detailed statistics of the connection.<br>
 &bull; <img class="del" valign="bottom"> drops the connection and bans the peer.
 
@@ -254,7 +259,7 @@ From there you should broadcast it, in order for the bitcoin network to see it.
 The node's internal real time counters and statistics.<br>
 <br>
 Switch between the <b>Generic</b> counters and the <b>Network</b> ones (per message type, received and sent).
-Tick <b>Combine</b> to group similar counters together.<br>
+Tick <b>Combine</b> to group similar counters together, or type in the <b>Filter</b> box to only show those with the given text in their names.<br>
 <span class="note">The counters are not collected if <span class="cod">Stats.NoCounters</span> is set in the config file.</span>
 
 </div>
