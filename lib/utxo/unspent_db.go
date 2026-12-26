@@ -622,7 +622,14 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 	db.LastBlockHeight = changes.Height
 
 	if changes.Height > db.UnwindBufLen {
-		os.Remove(fmt.Sprint(db.dir_undo, changes.Height-db.UnwindBufLen))
+		old_fn := fmt.Sprint(db.dir_undo, changes.Height-db.UnwindBufLen)
+		os.Remove(old_fn)
+		if changes.UndoData != nil { // never the case when syncing the chain, as this takes a while
+			files, _ := filepath.Glob(old_fn + "-*") // see undoneFileName()
+			for _, f := range files {
+				os.Remove(f)
+			}
+		}
 	}
 
 	db.DirtyDB.Set()
@@ -664,20 +671,33 @@ func (db *UnspentDB) DefragMap(force bool) {
 	//db.Mutex.Unlock()
 }
 
-// loadUndo returns the records that were changed by the last block.
-func (db *UnspentDB) loadUndo() (addback []*UtxoRec, er error) {
-	dat, er := os.ReadFile(fmt.Sprint(db.dir_undo, db.LastBlockHeight))
-	if er != nil {
-		return
-	}
-	if len(dat) < 32 || !bytes.Equal(dat[:32], db.LastBlockHash) {
-		return nil, errors.New("the undo file is from a different block")
+// undoneFileName returns the name that the undo file of the last block gets after undoing this block.
+// UTXO.db on the disk may still be at this block (or above it), so if the node does not get closed properly, it will
+// have to undo it again after the restart. This is why the file must not be overwritten by the block that comes next.
+func (db *UnspentDB) undoneFileName() string {
+	return fmt.Sprintf("%s%d-%x", db.dir_undo, db.LastBlockHeight, db.LastBlockHash)
+}
+
+// loadUndo returns the records that were changed by the last block and the name of the file they came from.
+func (db *UnspentDB) loadUndo() (addback []*UtxoRec, fname string, er error) {
+	fname = fmt.Sprint(db.dir_undo, db.LastBlockHeight)
+	dat, er := os.ReadFile(fname)
+	if er != nil || len(dat) < 32 || !bytes.Equal(dat[:32], db.LastBlockHash) {
+		if er == nil {
+			er = errors.New("the undo file is from a different block")
+		}
+		// it may have been undone before
+		undone, e := os.ReadFile(db.undoneFileName())
+		if e != nil || len(undone) < 32 || !bytes.Equal(undone[:32], db.LastBlockHash) {
+			return
+		}
+		fname, dat, er = db.undoneFileName(), undone, nil
 	}
 	for off := 32; off < len(dat); { // skip the block hash
 		le, n := btc.VLen(dat[off:])
 		off += n
 		if n == 0 || le < UtxoIdxLen || le > len(dat)-off {
-			return nil, errors.New("the undo file is corrupt")
+			return nil, fname, errors.New("the undo file is corrupt")
 		}
 		addback = append(addback, FullUtxoRec(dat[off:off+le]))
 		off += le
@@ -689,7 +709,7 @@ func (db *UnspentDB) loadUndo() (addback []*UtxoRec, er error) {
 // the blocks that are far below the top of the chain (when syncing it), nor kept forever.
 func (db *UnspentDB) CanUndo() (er error) {
 	db.Mutex.Lock()
-	_, er = db.loadUndo()
+	_, _, er = db.loadUndo()
 	db.Mutex.Unlock()
 	return
 }
@@ -699,9 +719,10 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 	defer db.Mutex.Unlock()
 	db.abortWriting()
 
-	addback, er := db.loadUndo() // do it before changing anything
+	addback, undo_fn, er := db.loadUndo() // do it before changing anything
 	if er != nil {
-		panic("UndoBlockTxs: " + er.Error())
+		panic("UndoBlockTxs: " + er.Error() + "\nIf it keeps happening after a restart, replace UTXO.db with UTXO.old " +
+			"or, if that does not help, rebuild it with the -r switch")
 	}
 
 	// first we have to delete all bl.Txs from our set
@@ -764,7 +785,12 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 		}
 	}
 
-	// do not remove the undo file - it may crash while test-doing the undo, so we keep this file just in case
+	// do not remove the undo file - we may need it again, if the node does not get closed properly
+	if undone_fn := db.undoneFileName(); undo_fn != undone_fn {
+		if er = os.Rename(undo_fn, undone_fn); er != nil {
+			fmt.Println("ERROR: undo file not kept:", er.Error())
+		}
+	}
 	db.LastBlockHeight--
 	copy(db.LastBlockHash, newhash)
 	db.DirtyDB.Set()

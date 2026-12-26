@@ -35,6 +35,7 @@
 * Lib/Utxo: when UTXO.db is corrupt and the data gets loaded from UTXO.old, the first saving no longer replaces UTXO.old with the corrupt file, which could leave no good copy at all, if interrupted
 * Lib/Utxo: undoing a block no longer leaks the memory of the removed and replaced records, nor spoils the shown size of the UTXO data (also after "purge")
 * Lib/chain: a block that cannot be decompressed (a corrupt file) is reported as an error each time, instead of being returned as empty when asked for again
+* Lib/Utxo: a node that was not closed properly (e.g. a power cut) could be unable to start anymore, without rebuilding the UTXO database, if the block at which UTXO.db had been saved was replaced by another one (a reorg) shortly before - the data needed to undo such a block is no longer overwritten; if a block cannot be undone, the error now says how to fix it
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error

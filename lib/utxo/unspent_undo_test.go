@@ -176,3 +176,77 @@ func TestStatsOfEmptyDB(t *testing.T) {
 		t.Error("no stats")
 	}
 }
+
+// TestUndoAfterReorgAndCrash checks that the block at which UTXO.db was saved can still be undone, if it was replaced
+// by another one and then the node got killed, before saving UTXO.db again.
+func TestUndoAfterReorgAndCrash(t *testing.T) {
+	useAllocator(t)
+	dir := t.TempDir() + string(os.PathSeparator)
+	db := NewUnspentDb(&NewUnspentOpts{Dir: dir, Rescan: true})
+
+	// each block spends the only output of tx 1 and makes a new tx
+	id2tx := func(id byte) (res [32]byte) {
+		res[0] = id
+		return
+	}
+	commit := func(db *UnspentDB, height uint32, hash, spend, txid byte) *btc.Block {
+		out := []*UtxoTxOut{{Value: 1, PKScr: []byte{0x51}}}
+		chg := &BlockChanges{Height: height, UndoData: make(map[[32]byte]*UtxoRec), AddCnt: 1}
+		chg.AddRec = func(_ int, rec *UtxoRec) bool {
+			*rec = UtxoRec{TxID: id2tx(txid), InBlock: height, Outs: out}
+			return true
+		}
+		if spend != 0 {
+			tx := id2tx(spend)
+			chg.UndoData[tx] = &UtxoRec{TxID: tx, InBlock: 1, Outs: out}
+			chg.DeledTxs = []SpentRec{{Key: UtxoKeyType(tx[:]), Outs: []bool{true}}}
+		}
+		db.CommitBlockTxs(chg, bytes.Repeat([]byte{hash}, 32))
+		return &btc.Block{Txs: []*btc.Tx{{Hash: btc.Uint256{Hash: id2tx(txid)}, TxOut: make([]*btc.TxOut, 1)}}}
+	}
+	block1 := bytes.Repeat([]byte{1}, 32)
+
+	commit(db, 1, 1, 0, 1)
+	before := contentOf(t, db)
+	block2a := commit(db, 2, 0x2a, 1, 10)
+	db.HurryUp()
+	db.Save()
+	db.writingDone.Wait()
+	db.lastFileClosed.Wait()
+
+	// two reorgs in a row, both not saved
+	db.UndoBlockTxs(block2a, block1)
+	block2b := commit(db, 2, 0x2b, 1, 11)
+	db.UndoBlockTxs(block2b, block1)
+	commit(db, 2, 0x2c, 1, 12)
+
+	// the node gets killed here
+	db = NewUnspentDb(&NewUnspentOpts{Dir: dir})
+	if db.LastBlockHeight != 2 || db.LastBlockHash[0] != 0x2a {
+		t.Fatal("wrong block in UTXO.db")
+	}
+	for i := 0; i < 2; i++ { // must also work if it gets killed again
+		if er := db.CanUndo(); er != nil {
+			t.Fatal(er)
+		}
+		db.UndoBlockTxs(block2a, block1)
+		after := contentOf(t, db)
+		if len(after) != len(before) || db.LastBlockHeight != 1 {
+			t.Fatal("wrong records after undoing the block:", len(after))
+		}
+		for k, v := range before {
+			if after[k] != v {
+				t.Fatal("record mismatch")
+			}
+		}
+		commit(db, 2, 0x2c, 1, 12)
+		db = NewUnspentDb(&NewUnspentOpts{Dir: dir})
+	}
+
+	// the files must not stay there forever
+	db.UnwindBufLen = 10
+	commit(db, 12, 0x12, 0, 20)
+	if files, _ := os.ReadDir(db.dir_undo); len(files) != 2 || files[0].Name() != "1" || files[1].Name() != "12" {
+		t.Error("old undo files not removed:", files)
+	}
+}
