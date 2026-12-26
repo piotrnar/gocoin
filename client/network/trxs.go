@@ -226,6 +226,13 @@ func (c *OneConnection) ParseTxNet(cmd *BCmsg) {
 	}
 }
 
+// isPrivateTx returns true if the tx was loaded locally and has not been broadcast yet.
+// Make sure to call it with locked TxMutex.
+func isPrivateTx(t2s *txpool.OneTxToSend) bool {
+	return t2s.Local && atomic.LoadUint32(&t2s.Invsentcnt) == 0 && t2s.SentCnt == 0
+}
+
+// ProcessGetMP sends our mempool to an authorized peer, except for the txs that he already has and the private ones.
 func (c *OneConnection) ProcessGetMP(pl []byte) {
 	br := bytes.NewBuffer(pl)
 
@@ -259,9 +266,21 @@ func (c *OneConnection) ProcessGetMP(pl []byte) {
 	// Only pick the txs while holding TxMutex. Send them (which includes encrypting)
 	// after releasing it, so we do not block the mempool for all that time.
 	var to_send [][]byte
+	var held_back uint64
+	private := make(map[[32]byte]bool)
 	txpool.TxMutex.Lock()
 	txs := txpool.GetSortedMempoolRBF() // we want to send parent txs first, thus the sorting
 	for _, v := range txs {
+		// The peer would announce it to the others. Also skip all the children, as he would ask us for the parent.
+		hold := isPrivateTx(v)
+		for i := range v.MemInputs {
+			hold = hold || v.MemInputs[i] && private[v.TxIn[i].Input.Hash]
+		}
+		if hold {
+			private[v.Hash.Hash] = true
+			held_back++
+			continue
+		}
 		if bts > SendBufSize/4 {
 			redo[0] = 1
 			break
@@ -272,6 +291,9 @@ func (c *OneConnection) ProcessGetMP(pl []byte) {
 		}
 	}
 	txpool.TxMutex.Unlock()
+	if held_back > 0 {
+		common.CountSafeAdd("TxGetMPHeldBack", held_back)
+	}
 
 	for _, raw := range to_send {
 		if c.SendRawMsg("tx", raw, c.X.AuthAckGot) != nil {

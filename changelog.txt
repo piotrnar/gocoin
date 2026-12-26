@@ -29,6 +29,7 @@
 * Client: sending a transaction to one random peer ("stx1" in TextUI, or the icon in WebUI) works again with the peers that use wtxid (BIP339), which were ignoring it, and only picks from the peers that take transactions and are already connected
 * Client/WebUI: a transaction can be loaded only with a POST request - before, just a link on another website could load one to the mempool
 * Client/TextUI: command "cach" could crash the node, if executed during the chain sync
+* Client/Net: transactions loaded locally that have not been broadcast yet (and any that spend them) are no longer sent to the authenticated peers asking for our mempool ("getmp"), as they would announce them to the network
 
 1.12.1 - 2026-12-25:
 * Lib/others/sys: database folder locking (client, tools/utxo) - on Linux/macOS the ".lock" file was deleted at exit, which could let two instances run on the same folder when started at the same time, and the error advised deleting the file, which made it worse; on Windows the lock now uses an exclusive file handle instead of delete-and-recreate, which reported "file exists" when another instance was running; both now print the actual error
