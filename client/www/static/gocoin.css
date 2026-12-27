@@ -1,5 +1,6 @@
 /* ==========================================================================
    Gocoin WebUI — one stylesheet, two themes (html[data-theme="light|dark"])
+   and the Star Trek look, on top of the dark one (html[data-skin="lcars"])
    ========================================================================== */
 
 :root {
@@ -334,8 +335,11 @@ html[data-theme="dark"] .blpill.testnet { background: #16342a; color: #7de3b1; b
 .iconbtn:active { transform: scale(.94); }
 .iconbtn svg { width: 18px; height: 18px; display: block; }
 .iconbtn .sun { display: none; }
-html[data-theme="dark"] .iconbtn .sun { display: block; }
-html[data-theme="dark"] .iconbtn .moon { display: none; }
+/* the button shows the theme that it switches to */
+.iconbtn .trek, .iconbtn .moon { display: none; }
+html[data-next-theme="light"] .iconbtn .sun,
+html[data-next-theme="dark"] .iconbtn .moon,
+html[data-next-theme="lcars"] .iconbtn .trek { display: block; }
 
 .beep {
 	display: inline-flex;
@@ -1072,3 +1076,222 @@ table.netcons tr.special { --row-tint: var(--tint-info); }
 table.netcons tr.immune  { --row-tint: var(--tint-violet); }
 table.netcons tr.hov:hover { --row-tint: var(--hover); }
 table.netcons td:last-child { background-image: linear-gradient(var(--row-tint, transparent) 0 0); }
+
+/* ==========================================================================
+   Star Trek terminal (LCARS) - html[data-skin="lcars"], used on top of the
+   dark theme, so only the things that look different are defined here.
+   ========================================================================== */
+html[data-skin="lcars"] {
+	--lc-orange:   #ff9c2a;
+	--lc-peach:    #ffcc99;
+	--lc-lilac:    #cc99cc;
+	--lc-violet:   #9c8cff;
+	--lc-blue:     #99ccff;
+	--lc-red:      #d9665e;
+	--lc-gap:      4px;
+	--lc-rail:     56px;
+	--lc-font: "Antonio", "Bahnschrift Condensed", "Roboto Condensed", "DIN Condensed", "Avenir Next Condensed",
+		"Arial Narrow", "Liberation Sans Narrow", "Bahnschrift", sans-serif;
+
+	--bg:          #000000;
+	--bg-2:        #14101a;
+	--surface:     #000000;
+	--surface-2:   #17131f;
+	--text:        #ffe3c4;
+	--text-2:      #c9a9d6;
+	--text-3:      #9584ad;
+	--line:        #2e2640;
+	--line-2:      #54467a;
+
+	--accent:      var(--lc-orange);
+	--accent-2:    #ffc068;
+	--accent-ink:  #000000;
+	--pos:         #7fe0b0;
+	--neg:         #ff7d70;
+	--info:        #99ccff;
+	--violet:      #b7a6ff;
+	--warn:        #ffd966;
+
+	--tint-accent: rgba(255,156,42,.18);
+	--tint-pos:    rgba(127,224,176,.15);
+	--tint-neg:    rgba(255,125,112,.17);
+	--tint-info:   rgba(153,204,255,.16);
+	--tint-violet: rgba(183,166,255,.16);
+	--tint-soft:   rgba(255,204,153,.06);
+	--hover:       rgba(255,204,153,.13);
+
+	--code-bg:     #14101a;
+	--code-ink:    #ffd08a;
+	--console-bg:  #000000;
+	--console-ink: #ffb45c;
+	--overlay:     rgba(0,0,0,.8);
+	--shadow:      none;
+	--shadow-lg:   0 0 0 6px #000, 0 0 60px rgba(156,140,255,.35);
+	--focus:       0 0 0 2px #000, 0 0 0 4px #ffffff;
+	--radius-s:    3px;
+	--sans: "Bahnschrift", "DIN Alternate", "Roboto", "Avenir Next", "Segoe UI", system-ui, Arial, sans-serif;
+
+	/* make up for the space taken by the frame around the page */
+	--layout-max-width: calc(var(--topbar-min-width, 1180px) + 380px);
+}
+html[data-skin="lcars"][data-theme="dark"][data-text="large"] { --text-2: #dcc3e6; --text-3: #b9a8d0; }
+
+/* --- top bar: a row of flat colour blocks --- */
+html[data-skin="lcars"] .topbar { background: #000; border-bottom: 0; box-shadow: none; }
+html[data-skin="lcars"] nav.nav { gap: var(--lc-gap); }
+html[data-skin="lcars"] a.topmenu {
+	height: 32px;
+	padding: 5px 12px 0;
+	background: var(--lc, var(--lc-lilac));
+	color: #000;
+	font-family: var(--lc-font);
+	font-size: 16px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: .03em;
+	transition: filter .12s;
+}
+html[data-skin="lcars"] a.topmenu::after { display: none; }
+html[data-skin="lcars"] a.topmenu:hover { color: #000; filter: brightness(1.2); }
+html[data-skin="lcars"] nav.nav a.topmenu:nth-child(4n+1) { --lc: var(--lc-peach); }
+html[data-skin="lcars"] nav.nav a.topmenu:nth-child(4n+2) { --lc: var(--lc-lilac); }
+html[data-skin="lcars"] nav.nav a.topmenu:nth-child(4n+3) { --lc: var(--lc-violet); }
+html[data-skin="lcars"] nav.nav a.topmenu:nth-child(4n+4) { --lc: var(--lc-blue); }
+html[data-skin="lcars"] nav.nav a.topmenu:first-child { border-radius: 16px 0 0 16px; padding-left: 20px; }
+html[data-skin="lcars"] nav.nav a.topmenu:last-child { border-radius: 0 16px 16px 0; padding-right: 20px; }
+html[data-skin="lcars"] .topbar :is(nav.nav, .topbar-right) a.topmenu.menuat { --lc: var(--lc-orange); box-shadow: inset 0 -5px 0 #fff; }
+html[data-skin="lcars"] .topbar nav.nav a.topmenu.dimenu { --lc: #4a4158; color: #b3a6c4; }
+html[data-skin="lcars"] .topbar-right > a.topmenu { border-radius: 16px; }
+html[data-skin="lcars"] a.topmenu.action,
+html[data-skin="lcars"] a.topmenu.action:hover { --lc: var(--lc-red); color: #000; }
+html[data-skin="lcars"] :is(.iconbtn, .beep) { border-radius: 16px; font-family: var(--lc-font); text-transform: uppercase; letter-spacing: .03em; }
+
+html[data-skin="lcars"] .topbar .blpill {
+	background: var(--lc-orange);
+	color: #000;
+	border: 0;
+	border-radius: 0 16px 16px 0;
+	font-family: var(--lc-font);
+	font-size: 20px;
+	letter-spacing: .04em;
+	padding: 0 16px 0 12px;
+}
+html[data-skin="lcars"] .topbar .blpill.testnet { background: var(--pos); }
+html[data-skin="lcars"] .topbar .blpill.offline { background: var(--lc-red); }
+html[data-skin="lcars"] .blpill .dot { background: #000; }
+html[data-skin="lcars"] .blpill.tick #blno { animation: none; }
+
+/* --- the frame: one big elbow with a rail of blocks on the left --- */
+html[data-skin="lcars"] .page {
+	position: relative;
+	width: calc(100% - 40px);
+	max-width: calc(var(--layout-max-width) - 40px);
+	min-height: 420px;
+	margin-top: 4px;
+	padding: 18px 0 24px 18px;
+	border: solid var(--lc-lilac);
+	border-width: 14px 0 14px var(--lc-rail);
+	border-radius: 90px 0 0 90px / 60px 0 0 60px;
+}
+html[data-skin="lcars"] .page::before {
+	content: "";
+	position: absolute;
+	left: calc(-1 * var(--lc-rail));
+	width: var(--lc-rail);
+	top: 90px;
+	bottom: 90px;
+	background: repeating-linear-gradient(
+		#000 0 4px,      var(--lc-orange) 4px 124px,
+		#000 124px 128px, var(--lc-violet) 128px 188px,
+		#000 188px 192px, var(--lc-peach) 192px 392px,
+		#000 392px 396px, var(--lc-red) 396px 436px,
+		#000 436px 440px, var(--lc-blue) 440px 580px);
+	border-bottom: 4px solid #000;
+}
+html[data-skin="lcars"] .footer { padding-top: 8px; font-family: var(--lc-font); font-size: 13px; text-transform: uppercase; letter-spacing: .05em; }
+
+/* --- panels: smaller elbows of alternating colours --- */
+html[data-skin="lcars"] .panel {
+	border: solid var(--lc, var(--lc-violet));
+	border-width: 6px 0 6px 16px;
+	border-radius: 28px 0 0 28px;
+	padding-bottom: 6px;
+}
+html[data-skin="lcars"] .panel:nth-child(4n+2) { --lc: var(--lc-orange); }
+html[data-skin="lcars"] .panel:nth-child(4n+3) { --lc: var(--lc-blue); }
+html[data-skin="lcars"] .panel:nth-child(4n+4) { --lc: var(--lc-red); }
+html[data-skin="lcars"] .panel-head { border-bottom-color: var(--line-2); }
+html[data-skin="lcars"] :is(h2, h3, .dlg-title) {
+	font-family: var(--lc-font);
+	font-weight: 600;
+	letter-spacing: .04em;
+	text-transform: uppercase;
+	color: var(--lc-orange);
+}
+html[data-skin="lcars"] h2 { font-size: 21px; line-height: 1.1; }
+html[data-skin="lcars"] :is(h3, .popup-head h3, .dlg-title) { font-size: 18px; }
+/* names and hashes must be shown as they are */
+html[data-skin="lcars"] :is(h2, h3) :is(.walname, .mono, .hash) { text-transform: none; letter-spacing: 0; }
+
+/* --- tables --- */
+html[data-skin="lcars"] :is(table.bord, table.data) th {
+	font-family: var(--lc-font);
+	font-size: 14px;
+	letter-spacing: .03em;
+	color: var(--lc-peach);
+	border-bottom: 2px solid var(--lc-violet);
+}
+html[data-skin="lcars"] .progress { height: 14px; border-radius: 7px; }
+
+/* --- controls --- */
+html[data-skin="lcars"] :is(input[type=button], input[type=submit], button.btn, a.btn) {
+	font-family: var(--lc-font);
+	font-size: 15px;
+	letter-spacing: .04em;
+	text-transform: uppercase;
+	color: #000;
+	background: var(--lc-lilac);
+	border-color: transparent;
+	border-radius: 999px;
+	box-shadow: none;
+	padding-left: 18px;
+	padding-right: 18px;
+}
+html[data-skin="lcars"] :is(input[type=button], input[type=submit], button.btn, a.btn):hover:not(:disabled) { background: var(--lc-peach); border-color: transparent; color: #000; }
+html[data-skin="lcars"] :is(input[type=button], input[type=submit], button.btn, a.btn).primary { background: var(--lc-orange); }
+html[data-skin="lcars"] :is(input[type=button], input[type=submit], button.btn, a.btn).danger { background: var(--lc-red); }
+html[data-skin="lcars"] :is(input[type=button], input[type=submit], button.btn, a.btn):focus-visible { box-shadow: var(--focus); }
+/* the same for the buttons that have their own colours in the other themes */
+html[data-skin="lcars"] :is(.walhead input[type=button], input[type=button].btn-strong):not(.primary):not(.danger) { background: var(--lc-lilac); border-color: transparent; }
+html[data-skin="lcars"] :is(.walhead input[type=button], input[type=button].btn-strong):not(.primary):not(.danger):hover:enabled { background: var(--lc-peach); border-color: transparent; }
+html[data-skin="lcars"] :is(.walhead input[type=button], input[type=button].btn-strong).danger:hover:enabled { background: var(--neg); color: #000; }
+
+/* black icons on the coloured buttons */
+html[data-skin="lcars"][data-theme="dark"] a.btn img { filter: none; }
+html[data-skin="lcars"] ::file-selector-button { font: 600 15px var(--lc-font); text-transform: uppercase; color: #000; background: var(--lc-lilac); border: 0; border-radius: 999px; padding: 5px 16px; margin-right: 8px; cursor: pointer; }
+
+html[data-skin="lcars"] .chip span { font-family: var(--lc-font); font-size: 15px; letter-spacing: .03em; border-color: var(--line-2); }
+html[data-skin="lcars"] .tgl i::after { background: #000; }
+html[data-skin="lcars"] .tgl input:not(:checked) + i { background: #7a6a94; }
+html[data-skin="lcars"] .but { border-radius: 999px; }
+html[data-skin="lcars"] button.act { border-radius: 999px; }
+
+/* --- popups --- */
+html[data-skin="lcars"] :is(div.white_content, .dlg) {
+	border: solid var(--lc-orange);
+	border-width: 10px 0 10px 24px;
+	border-radius: 40px 0 0 40px;
+}
+html[data-skin="lcars"] .dlg.dlg-danger { border-color: var(--lc-red); }
+html[data-skin="lcars"] .toast { background: var(--lc-orange); color: #000; font-family: var(--lc-font); font-size: 15px; }
+html[data-skin="lcars"] .console { border-color: var(--line-2); }
+
+@media (max-width: 1230px) {
+	html[data-skin="lcars"]:not([data-text="large"]) { --lc-rail: 36px; --lc-gap: 3px; }
+	html[data-skin="lcars"]:not([data-text="large"]) .topbar a.topmenu { padding-left: 8px; padding-right: 8px; font-size: 15px; }
+	html[data-skin="lcars"]:not([data-text="large"]) .topbar-in { gap: 8px; }
+}
+@media (max-width: 900px) {
+	html[data-skin="lcars"] { --lc-rail: 20px; }
+	html[data-skin="lcars"] .page { width: calc(100% - 16px); padding-left: 10px; border-radius: 30px 0 0 30px; }
+}

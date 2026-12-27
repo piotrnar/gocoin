@@ -167,6 +167,7 @@ if (!server_mode) {
 auto_theme_switch_box.checked = auto_dark_mode
 function auto_theme_switch() {
 	localStorage.setItem("auto_dark_mode", !auto_dark_mode)
+	localStorage.setItem("lcars_mode", false) // otherwise nothing would change
 	location.reload()
 }
 
