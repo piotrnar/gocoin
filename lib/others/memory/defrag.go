@@ -38,7 +38,7 @@ func (a *Allocator) DefragAllImproved(relocate func(oldslice, newslice *[]byte))
 
 		// Quick check using counters - O(1)
 		potentialFreePages := int(a.freeSlots[class]) / cap
-		if potentialFreePages <= minFreePagesFrom {
+		if potentialFreePages <= a.DefragFromPages {
 			continue
 		}
 
@@ -99,7 +99,7 @@ func (a *Allocator) defragClass(class int, relocate func(oldslice, newslice *[]b
 	}
 
 	// Select pages to evacuate
-	targetFreedRecords := cap * (potentialFreePages - minFreePagesTo)
+	targetFreedRecords := cap * (potentialFreePages - a.DefragToPages)
 	var recordsToMove, recordsToFree int
 	pagesToEvacuate := make([]uintptr, 0, len(pages))
 
@@ -123,13 +123,6 @@ func (a *Allocator) defragClass(class int, relocate func(oldslice, newslice *[]b
 			}
 			break
 		}
-	}
-
-	if recordsToMove == 0 {
-		if trace {
-			fmt.Printf("No records to move\n")
-		}
-		return
 	}
 
 	if trace {

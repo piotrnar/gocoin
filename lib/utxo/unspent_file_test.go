@@ -34,9 +34,7 @@ func newTestDB(dir string, cnt int) *UnspentDB {
 		}
 		rec := Memory_Malloc(le)
 		rnd.Read(*rec)
-		k := UtxoKeyType(*rec)
-		db.HashMap[k[0]][k] = rec
-		db.dataSize.Add(int64(le))
+		db.AddRecord(rec)
 	}
 	db.LastBlockHeight = 1234
 	db.LastBlockHash = bytes.Repeat([]byte{0xab}, 32)
@@ -52,15 +50,15 @@ func compareDBs(t *testing.T, a, b *UnspentDB) {
 	if a.dataSize.Load() != b.dataSize.Load() {
 		t.Fatal("data size mismatch", a.dataSize.Load(), b.dataSize.Load())
 	}
-	for i := range a.HashMap {
-		if len(a.HashMap[i]) != len(b.HashMap[i]) {
+	for i := 0; i < MapsCnt; i++ {
+		if a.index.count(i) != b.index.count(i) {
 			t.Fatal("records count mismatch in map", i)
 		}
-		for k, v := range a.HashMap[i] {
-			if w := b.HashMap[i][k]; w == nil || !bytes.Equal(*v, *w) {
+		a.BrowseMap(i, func(v *[]byte) {
+			if w := b.getRec((*[32]byte)(*v)); w == nil || !bytes.Equal(*v, *w) {
 				t.Fatal("record mismatch in map", i)
 			}
-		}
+		})
 	}
 }
 
@@ -148,7 +146,7 @@ func TestLoadCorrupt(t *testing.T) {
 	}
 
 	os.Remove(dir + "UTXO.old")
-	if db = NewUnspentDb(&NewUnspentOpts{Dir: dir}); db.LastBlockHeight != 0 || db.LastBlockHash != nil || db.HashMap[255] == nil {
+	if db = NewUnspentDb(&NewUnspentOpts{Dir: dir}); db.LastBlockHeight != 0 || db.LastBlockHash != nil || db.dataSize.Load() != 0 || db.index.mem.Allocs.Load() != 0 {
 		t.Error("DB should be empty")
 	}
 }

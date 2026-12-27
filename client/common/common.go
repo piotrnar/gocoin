@@ -388,9 +388,13 @@ func CurrentScriptFlags() uint32 {
 	return atomic.LoadUint32(&Last.ScriptFlags)
 }
 
+// MemUsed returns the memory used by the UTXO records and their index, outside of Go's heap
 func MemUsed() (bts int, alcs int, mmaps int) {
 	if Memory != nil {
 		bts, alcs, mmaps = int(Memory.Bytes.Load()), int(Memory.Allocs.Load()), int(Memory.SharedMmaps.Load())
+	}
+	if BlockChain != nil && BlockChain.Unspent != nil {
+		bts += BlockChain.Unspent.IndexSize()
 	}
 	return
 }

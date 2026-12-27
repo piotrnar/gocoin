@@ -51,10 +51,7 @@ func TestLoadBalancesFromUtxo(t *testing.T) {
 	common.ApplyBalMinVal()
 	common.Set(&common.WalletON, false)
 
-	db := new(utxo.UnspentDB)
-	for i := range db.HashMap {
-		db.HashMap[i] = make(map[utxo.UtxoKeyType]*[]byte)
-	}
+	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Rescan: true, VolatimeMode: true})
 	common.BlockChain = &chain.Chain{Unspent: db}
 	for i := range allBalances {
 		allBalances[i] = make(map[OneAddrIndex]*OneAllAddrBal)
@@ -68,8 +65,7 @@ func TestLoadBalancesFromUtxo(t *testing.T) {
 				rec.Outs[j] = &utxo.UtxoTxOut{Value: uint64(rnd.Intn(10000)), PKScr: randomScript(rnd)}
 			}
 		}
-		k := utxo.UtxoKeyType(rec.TxID[:])
-		db.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+		db.AddRecord(utxo.Serialize(rec, nil))
 		NewUTXO(rec) // this is how the records get added when a block is accepted
 	}
 	expected := allBalances

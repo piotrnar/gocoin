@@ -12,15 +12,15 @@ import (
 )
 
 // contentOf returns copies of all the records, checking the size of the data on the way.
-func contentOf(t *testing.T, db *UnspentDB) (res map[UtxoKeyType]string) {
+func contentOf(t *testing.T, db *UnspentDB) (res map[[32]byte]string) {
 	t.Helper()
 	var size int64
-	res = make(map[UtxoKeyType]string)
-	for i := range db.HashMap {
-		for k, v := range db.HashMap[i] {
-			res[k] = string(*v)
+	res = make(map[[32]byte]string)
+	for i := 0; i < MapsCnt; i++ {
+		db.BrowseMap(i, func(v *[]byte) {
+			res[[32]byte(*v)] = string(*v)
 			size += int64(len(*v))
-		}
+		})
 	}
 	if size != db.dataSize.Load() {
 		t.Error("data size is", db.dataSize.Load(), "but should be", size)
@@ -71,7 +71,7 @@ func TestUndoMemory(t *testing.T) {
 				}
 			}
 			chg.UndoData[rec.TxID] = undo
-			chg.DeledTxs = append(chg.DeledTxs, SpentRec{Key: UtxoKeyType(rec.TxID[:]), Outs: outs})
+			chg.DeledTxs = append(chg.DeledTxs, SpentRec{TxID: rec.TxID, Outs: outs})
 		}
 		bl := new(btc.Block)
 		var added []*UtxoRec
@@ -200,7 +200,7 @@ func TestUndoAfterReorgAndCrash(t *testing.T) {
 		if spend != 0 {
 			tx := id2tx(spend)
 			chg.UndoData[tx] = &UtxoRec{TxID: tx, InBlock: 1, Outs: out}
-			chg.DeledTxs = []SpentRec{{Key: UtxoKeyType(tx[:]), Outs: []bool{true}}}
+			chg.DeledTxs = []SpentRec{{TxID: tx, Outs: []bool{true}}}
 		}
 		db.CommitBlockTxs(chg, bytes.Repeat([]byte{hash}, 32))
 		return &btc.Block{Txs: []*btc.Tx{{Hash: btc.Uint256{Hash: id2tx(txid)}, TxOut: make([]*btc.TxOut, 1)}}}
@@ -271,7 +271,7 @@ func TestUTXOStats(t *testing.T) {
 			{{Value: 7, PKScr: append([]byte{0x6a}, make([]byte, 2039)...)}}, // nothing to spend
 		} {
 			rec := &UtxoRec{TxID: [32]byte{byte(i)}, InBlock: 100000, Coinbase: i == 0, Outs: outs}
-			db.HashMap[i][UtxoKeyType(rec.TxID[:])] = Serialize(rec, nil)
+			db.AddRecord(Serialize(rec, nil))
 		}
 		db.LastBlockHash = make([]byte, 32)
 		s := db.UTXOStats()

@@ -43,8 +43,7 @@ var (
 	retryCachedBlocks    bool
 	syncDoneAnnounced    bool
 
-	lastDefragDone    time.Time
-	lastMapDefragDone time.Time
+	lastDefragDone time.Time
 
 	clean_function func() // closes the log file, if there is one
 )
@@ -127,15 +126,12 @@ func defrag_utxo() {
 	if common.Memory != nil {
 		if time.Since(lastDefragDone) > DefragPeriod {
 			common.DefragUTXOMem()
+			common.BlockChain.Unspent.DefragIndex()
 			lastDefragDone = time.Now()
 		}
 		common.LockCfg()
 		common.UpdateMemoryLimit()
 		common.UnlockCfg()
-	}
-	if time.Since(lastMapDefragDone) > DefragPeriod/256 {
-		common.BlockChain.Unspent.DefragMap(false)
-		lastMapDefragDone = time.Now()
 	}
 }
 

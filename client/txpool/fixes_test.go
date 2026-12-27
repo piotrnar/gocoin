@@ -19,10 +19,8 @@ func testBlock(txs ...*btc.Tx) *btc.Block {
 }
 
 func testAddUtxoTxid(db *utxo.UnspentDB, txid [32]byte, value uint64) {
-	var k utxo.UtxoKeyType
-	copy(k[:], txid[:])
 	rec := &utxo.UtxoRec{TxID: txid, InBlock: 100, Outs: []*utxo.UtxoTxOut{{PKScr: []byte{0x51}, Value: value}}}
-	db.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+	db.AddRecord(utxo.Serialize(rec, nil))
 }
 
 // Two different outputs may have the same index in SpentOutputs - it used to crash the node when one was mined.

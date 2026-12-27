@@ -22,10 +22,7 @@ type txrqTest struct {
 }
 
 func newTxrqTest(t *testing.T) *txrqTest {
-	db := new(utxo.UnspentDB)
-	for i := range db.HashMap {
-		db.HashMap[i] = make(map[utxo.UtxoKeyType]*[]byte)
-	}
+	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Rescan: true, VolatimeMode: true})
 	common.BlockChain = &chain.Chain{Unspent: db}
 	common.CFG.TXPool.RejectRecCnt = 100
 	common.CFG.TXPool.MaxTxWeight = 400e3
@@ -63,9 +60,7 @@ var txrqScript = func() []byte {
 func (t *txrqTest) utxo(id byte) (txid [32]byte) {
 	txid[0], txid[24], txid[31] = id, id, 0xaa
 	rec := &utxo.UtxoRec{TxID: txid, InBlock: 1, Outs: []*utxo.UtxoTxOut{{PKScr: txrqScript, Value: 100000}}}
-	var k utxo.UtxoKeyType
-	copy(k[:], txid[:])
-	t.db.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+	t.db.AddRecord(utxo.Serialize(rec, nil))
 	return
 }
 

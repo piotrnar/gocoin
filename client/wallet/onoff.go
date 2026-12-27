@@ -98,15 +98,13 @@ func build_maps(abort *atomic.Bool) (themaps [IDX_CNT]map[OneAddrIndex]*OneAllAd
 			decode := utxo.NewUtxoRecReader()
 			for !abort.Load() {
 				n := int(next.Add(1)) - 1
-				if n >= len(db.HashMap) {
+				if n >= utxo.MapsCnt {
 					break
 				}
-				db.MapMutex[n].RLock()
-				for _, v := range db.HashMap[n] {
+				db.BrowseMap(n, func(v *[]byte) {
 					for_each_out(decode(*v), add)
-				}
-				db.MapMutex[n].RUnlock()
-				common.Set(&common.WalletProgress, max(1, 1000*ready.Add(1)/uint32(len(db.HashMap))))
+				})
+				common.Set(&common.WalletProgress, max(1, 1000*ready.Add(1)/utxo.MapsCnt))
 			}
 			for i := range pending {
 				batches[i] <- pending[i]

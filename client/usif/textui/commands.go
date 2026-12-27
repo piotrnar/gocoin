@@ -625,11 +625,7 @@ func webui_stats(par string) {
 }
 
 func utxo_mem(par string) {
-	if common.Memory == nil {
-		fmt.Println("Memory module not in use (Memory.UseGoHeap is set in config)")
-	} else {
-		fmt.Print(common.Memory.GetInfo(strings.HasPrefix(par, "v")))
-	}
+	fmt.Print(common.Memory.GetInfo(strings.HasPrefix(par, "v")))
 }
 
 func utxo_defrag(par string) {
@@ -664,21 +660,15 @@ func utxo_defrag(par string) {
 
 	if dmem {
 		sta := time.Now()
-		if common.Memory != nil {
-			fmt.Print("Defragmenting all UTXO records ... ")
-			common.DefragUTXOMem()
-			fmt.Println("took", time.Since(sta).String())
-			showmemuse()
-		} else {
-			fmt.Println("UTXO records stored in Go's heap and don't need defragmenting")
-		}
+		fmt.Print("Defragmenting all UTXO records ... ")
+		common.DefragUTXOMem()
+		fmt.Println("took", time.Since(sta).String())
+		showmemuse()
 	}
 	if dmap {
-		fmt.Print("Defragmenting UTXO maps ... ")
+		fmt.Print("Defragmenting UTXO index ... ")
 		sta := time.Now()
-		for range common.BlockChain.Unspent.HashMap {
-			common.BlockChain.Unspent.DefragMap(true)
-		}
+		common.BlockChain.Unspent.DefragIndex()
 		fmt.Println("took", time.Since(sta).String())
 		showmemuse()
 	}

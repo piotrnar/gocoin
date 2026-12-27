@@ -157,10 +157,10 @@ type blockInput struct {
 type spentRecs struct {
 	sync.Mutex
 	list  []utxo.SpentRec
-	index map[utxo.UtxoKeyType]int // position in the list
-	outs  []bool                   // SpentRec.Outs of the new records are cut out from here
-	round uint64                   // the content is outdated if different from commitBuffers.round
-	_     [40]byte                 // keep each mutex in a different line of the CPU's cache
+	index map[[32]byte]int // position in the list, for the given TxID
+	outs  []bool           // SpentRec.Outs of the new records are cut out from here
+	round uint64           // the content is outdated if different from commitBuffers.round
+	_     [40]byte         // keep each mutex in a different line of the CPU's cache
 }
 
 // commitBuffers are re-used by commitTxs() for each block, as allocating them every time is slow
@@ -256,26 +256,25 @@ func (ch *Chain) findInput(bl *btc.Block, tx_idx, idx int, height uint32) error 
 
 // add marks the given output from the UTXO db as spent. Returns false if it was spent already.
 func (sr *spentRecs) add(round uint64, in *btc.TxPrevOut, out *btc.TxOut) bool {
-	key := utxo.UtxoKeyType(in.Hash[:utxo.UtxoIdxLen])
 	outs_cnt := int(out.VoutCount)
 
 	sr.Lock()
 	defer sr.Unlock()
 	if sr.round != round {
 		if sr.round = round; sr.index == nil {
-			sr.index = make(map[utxo.UtxoKeyType]int)
+			sr.index = make(map[[32]byte]int)
 		}
 		clear(sr.index)
 		sr.list = sr.list[:0]
 	}
-	idx, ok := sr.index[key]
+	idx, ok := sr.index[in.Hash]
 	if !ok {
 		if len(sr.outs) < outs_cnt {
 			sr.outs = make([]bool, max(1024, outs_cnt))
 		}
 		idx = len(sr.list)
-		sr.index[key] = idx
-		sr.list = append(sr.list, utxo.SpentRec{Key: key, Outs: sr.outs[:outs_cnt:outs_cnt]})
+		sr.index[in.Hash] = idx
+		sr.list = append(sr.list, utxo.SpentRec{TxID: in.Hash, Outs: sr.outs[:outs_cnt:outs_cnt]})
 		sr.outs = sr.outs[outs_cnt:]
 	}
 	spent := &sr.list[idx].Outs[in.Vout]

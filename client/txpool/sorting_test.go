@@ -402,9 +402,7 @@ func TestSortingBatch(t *testing.T) {
 				for _, o := range tx.TxOut {
 					rec.Outs = append(rec.Outs, &utxo.UtxoTxOut{PKScr: o.Pk_script, Value: o.Value})
 				}
-				var k utxo.UtxoKeyType
-				copy(k[:], rec.TxID[:])
-				common.BlockChain.Unspent.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+				common.BlockChain.Unspent.AddRecord(utxo.Serialize(rec, nil))
 			}
 			BlockCommitInProgress(true)
 			BlockMined(testBlock(txs...))

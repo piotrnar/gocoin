@@ -88,6 +88,10 @@ type Allocator struct {
 	lastPage  []uintptr // last page in linked list per class
 	pageCount []uint32  // number of pages per class
 	freeSlots []uint32  // total free slots per class
+
+	// A class gets defragmented when its free slots would make more pages than DefragFromPages,
+	// until they would make no more than DefragToPages.
+	DefragFromPages, DefragToPages int
 }
 
 // if n%m != 0 { n += m-n%m }. m must be a power of 2.
@@ -147,6 +151,7 @@ func (a *Allocator) GetInfo(verbose bool) string {
 
 func NewAllocator() (a *Allocator) {
 	a = new(Allocator)
+	a.DefragFromPages, a.DefragToPages = minFreePagesFrom, minFreePagesTo
 	a.classMu = make([]classMutex, len(sizeClassSlotSize))
 	a.cap = make([]uint32, len(sizeClassSlotSize))
 	a.lists = make([]uintptr, len(sizeClassSlotSize))
