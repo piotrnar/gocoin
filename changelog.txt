@@ -1,4 +1,4 @@
-1.12.2:
+1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now
 * Client/TXPool: invalid transactions with no outputs (or coinbase ones) are no longer accepted to the mempool, from where they could get into a mined block
 * Client/TXPool: a transaction can no longer be blocked by a peer sending us its copy with garbage added to the witness data, which made it too big or its fee rate too low; if the altered copy gets discovered only later (e.g. when the missing parent arrives), the original is fetched from another peer that has announced it, instead of being lost
