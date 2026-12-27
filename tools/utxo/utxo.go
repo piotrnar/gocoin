@@ -19,7 +19,7 @@ func print_help() {
 	fmt.Println("   * Path to dir (may be .) with UTXO db - (de)compress UTXO records")
 	fmt.Println("   * -bench : to benchmark UTXO db")
 	fmt.Println("   * -compr or -decompr : to request DB conversion")
-	fmt.Println("   * -gc[<perc>] : to use native Go heap [with the given GC target percentage]")
+	fmt.Println("   * -gc[<perc>] : to set the GC target percentage of the Go heap (UTXO records are not a part of it)")
 	fmt.Println("   * -n[<num>] : to use concurrent threads [number of threads]")
 	fmt.Println("   * -csv : to create the csv file with UTXO stats (for slot_optimizer)")
 	fmt.Println("   * -ms<size> : use this max slot size for the csv file")
@@ -112,13 +112,11 @@ func main() {
 		dir += string(os.PathSeparator)
 	}
 
-	if gc == -1 {
-		fmt.Println("Using designated memory allocator")
-		utxo.Memory_Malloc = Memory.Malloc
-		utxo.Memory_MallocMany = Memory.MallocMany
-		utxo.Memory_Free = Memory.Free
-	} else {
-		fmt.Println("Using native Go heap with GC target of", gc)
+	utxo.Memory_Malloc = Memory.Malloc
+	utxo.Memory_MallocMany = Memory.MallocMany
+	utxo.Memory_Free = Memory.Free
+	if gc != -1 {
+		fmt.Println("Using GC target of", gc)
 		debug.SetGCPercent(gc)
 	}
 

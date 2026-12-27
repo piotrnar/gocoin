@@ -35,17 +35,15 @@ func do_the_thing(db *utxo.UnspentDB, i int, tmp *uint32) {
 		}
 	)
 	var ttt uint32
-	for _, v := range db.HashMap[i] {
+	db.BrowseMap(i, func(v *[]byte) {
 		utxo.NewUtxoRecOwn(*v, &sta_rec, &sta_cbs)
 		ttt += sta_rec.InBlock
-	}
+	})
 	atomic.AddUint32(tmp, ttt)
 }
 
 func utxo_benchmark(dir string) {
 	var tmp uint32
-
-	println("UtxoIdxLen:", utxo.UtxoIdxLen)
 
 	sta := time.Now()
 	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Dir: dir})
@@ -55,8 +53,8 @@ func utxo_benchmark(dir string) {
 	}
 
 	var cnt int
-	for i := range db.HashMap {
-		cnt += len(db.HashMap[i])
+	for i := 0; i < utxo.MapsCnt; i++ {
+		db.BrowseMap(i, func(*[]byte) { cnt++ })
 	}
 	println(cnt, "UTXO records/txs loaded in", time.Since(sta).String())
 	al, sy := sys.MemUsed()
@@ -64,12 +62,12 @@ func utxo_benchmark(dir string) {
 
 	print("Going through the map...")
 	sta = time.Now()
-	for i := range db.HashMap {
-		for k, v := range db.HashMap[i] {
+	for i := 0; i < utxo.MapsCnt; i++ {
+		db.BrowseMap(i, func(v *[]byte) {
 			if v != nil {
-				tmp += binary.LittleEndian.Uint32(k[:])
+				tmp++
 			}
-		}
+		})
 	}
 	tim := time.Since(sta)
 	println("\rGoing through the map done in", tim.String(), tmp)
@@ -77,10 +75,10 @@ func utxo_benchmark(dir string) {
 	print("Going through the map for the slice...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
-		for _, v := range db.HashMap[i] {
+	for i := 0; i < utxo.MapsCnt; i++ {
+		db.BrowseMap(i, func(v *[]byte) {
 			tmp += binary.LittleEndian.Uint32(*v)
-		}
+		})
 	}
 	println("\rGoing through the map for the slice done in", time.Since(sta).String(), tmp)
 
@@ -89,7 +87,7 @@ func utxo_benchmark(dir string) {
 	print("Decoding all records in static parallel 256 ...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
+	for i := 0; i < utxo.MapsCnt; i++ {
 		wg.Add(1)
 		go func(i int) {
 			do_the_thing(db, i, &tmp)
@@ -103,7 +101,7 @@ func utxo_benchmark(dir string) {
 	print("Decoding all records in static parallel ", cap(ticket), " ...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
+	for i := 0; i < utxo.MapsCnt; i++ {
 		ticket <- true
 		wg.Add(1)
 		go func(i int) {
@@ -118,23 +116,23 @@ func utxo_benchmark(dir string) {
 	print("Decoding all records in static mode ...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
-		for _, v := range db.HashMap[i] {
+	for i := 0; i < utxo.MapsCnt; i++ {
+		db.BrowseMap(i, func(v *[]byte) {
 			tmp += utxo.NewUtxoRecStatic(*v).InBlock
-		}
+		})
 	}
 	println("\rDecoding all records in static mode done in", time.Since(sta).String(), tmp)
 
 	print("Decoding all records in dynamic parallel 256 ...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
+	for i := 0; i < utxo.MapsCnt; i++ {
 		wg.Add(1)
 		go func(i int) {
 			var ttt uint32
-			for _, v := range db.HashMap[i] {
+			db.BrowseMap(i, func(v *[]byte) {
 				ttt += utxo.NewUtxoRec(*v).InBlock
-			}
+			})
 			atomic.AddUint32(&tmp, ttt)
 			wg.Done()
 		}(i)
@@ -145,10 +143,10 @@ func utxo_benchmark(dir string) {
 	print("Decoding all records in dynamic mode ...")
 	tmp = 0
 	sta = time.Now()
-	for i := range db.HashMap {
-		for _, v := range db.HashMap[i] {
+	for i := 0; i < utxo.MapsCnt; i++ {
+		db.BrowseMap(i, func(v *[]byte) {
 			tmp += utxo.NewUtxoRec(*v).InBlock
-		}
+		})
 	}
 	println("\rDecoding all records in dynamic mode done in", time.Since(sta).String(), tmp)
 

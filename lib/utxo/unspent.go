@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	UtxoIdxLen = 8 // Increase this value (maximum 32) for better security at a cost of memory usage
+	UtxoIdxLen = 8 // The wallet's balances refer to the records with this many first bytes of TxID
 )
 
 type UtxoKeyType [UtxoIdxLen]byte

@@ -15,10 +15,7 @@ import (
 // The block template must have the best paying txs first, with parents before their children,
 // and must not have children of the txs that cannot be mined yet.
 func TestGetTransactions(t *testing.T) {
-	db := new(utxo.UnspentDB)
-	for i := range db.HashMap {
-		db.HashMap[i] = make(map[utxo.UtxoKeyType]*[]byte)
-	}
+	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Rescan: true, VolatimeMode: true})
 	common.BlockChain = &chain.Chain{Unspent: db}
 	common.CFG.TXPool.RejectRecCnt = 100
 	common.CFG.TXPool.MaxTxWeight = 400e3
@@ -31,9 +28,7 @@ func TestGetTransactions(t *testing.T) {
 	utxo_out := func(id byte) (txid [32]byte) {
 		txid[0], txid[24], txid[31] = id, id, 0xaa
 		rec := &utxo.UtxoRec{TxID: txid, InBlock: 1, Outs: []*utxo.UtxoTxOut{{PKScr: []byte{0x51}, Value: value}}}
-		var k utxo.UtxoKeyType
-		copy(k[:], txid[:])
-		db.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+		db.AddRecord(utxo.Serialize(rec, nil))
 		return
 	}
 	add := func(prev [32]byte, outval uint64, locktime uint32) *btc.Tx {
@@ -121,10 +116,8 @@ func TestTemplateLockTimes(t *testing.T) {
 	} {
 		txpool.InitMempool()
 		txid := [32]byte{byte(i + 1), 24: byte(i + 1)}
-		var k utxo.UtxoKeyType
-		copy(k[:], txid[:])
-		ch.Unspent.HashMap[k[0]][k] = utxo.Serialize(&utxo.UtxoRec{TxID: txid, InBlock: 5,
-			Outs: []*utxo.UtxoTxOut{{PKScr: []byte{0x51}, Value: 100000}}}, nil)
+		ch.Unspent.AddRecord(utxo.Serialize(&utxo.UtxoRec{TxID: txid, InBlock: 5,
+			Outs: []*utxo.UtxoTxOut{{PKScr: []byte{0x51}, Value: 100000}}}, nil))
 		tx := &btc.Tx{Version: 2, Lock_time: x.locktime}
 		tx.TxIn = []*btc.TxIn{{Input: btc.TxPrevOut{Hash: txid}, Sequence: x.seq}}
 		tx.TxOut = []*btc.TxOut{{Value: 90000, Pk_script: []byte{0x51}}}

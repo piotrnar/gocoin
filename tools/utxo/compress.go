@@ -52,17 +52,13 @@ func one_map(i int) {
 		}
 	)
 
-	for k, v := range db.HashMap[i] {
+	db.UpdateMap(i, func(v *[]byte) *[]byte {
 		utxo.NewUtxoRecOwn(*v, &rec, &sta_cbs)
 		if compress {
-			db.HashMap[i][k] = utxo.SerializeC(&rec, nil)
-		} else {
-			db.HashMap[i][k] = utxo.SerializeU(&rec, nil)
+			return utxo.SerializeC(&rec, nil)
 		}
-		if gc == -1 {
-			utxo.Memory_Free(v)
-		}
-	}
+		return utxo.SerializeU(&rec, nil)
+	})
 
 	if tickets != nil {
 		wg.Done()
@@ -103,10 +99,10 @@ func do_compress(dir string, compress, decompress bool, ncpu int) {
 	}
 
 	if ncpu > 1 {
-		tickets := make(chan bool, ncpu)
+		tickets = make(chan bool, ncpu)
 		fmt.Println("  using", cap(tickets), "concurrent threads")
 		sta = time.Now()
-		for i := range db.HashMap {
+		for i := 0; i < utxo.MapsCnt; i++ {
 			tickets <- true
 			wg.Add(1)
 			go one_map(i)
@@ -115,7 +111,7 @@ func do_compress(dir string, compress, decompress bool, ncpu int) {
 	} else {
 		sta = time.Now()
 		fmt.Println("  using single thread")
-		for i := range db.HashMap {
+		for i := 0; i < utxo.MapsCnt; i++ {
 			one_map(i)
 		}
 	}

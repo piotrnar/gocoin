@@ -99,7 +99,6 @@ var (
 		Memory struct {
 			GCPercTrshold        int
 			MemoryLimitMB        uint32
-			UseGoHeap            bool // Use Go Heap and Garbage Collector for UTXO records
 			MaxCachedBlks        uint32
 			SyncCacheSize        uint32 // When syncing chain, prebuffer up to this MB of bocks data
 			MaxDataFileMB        uint   // 0 for unlimited size
@@ -352,16 +351,12 @@ func InitConfig() {
 		}
 	}
 
-	if CFG.Memory.UseGoHeap {
-		fmt.Println("WARNING: Using native Go heap and Garbage Collector for UTXO records")
-	} else {
-		Memory = memory.NewAllocator()
-		fmt.Printf("Using optimized memory package with %d sizes up to %d for UTXO records\n",
-			Memory.ClassCont, Memory.MaxSharedSize-24)
-		utxo.Memory_Malloc = Memory.Malloc
-		utxo.Memory_MallocMany = Memory.MallocMany
-		utxo.Memory_Free = Memory.Free
-	}
+	Memory = memory.NewAllocator()
+	fmt.Printf("Using optimized memory package with %d sizes up to %d for UTXO records\n",
+		Memory.ClassCont, Memory.MaxSharedSize-24)
+	utxo.Memory_Malloc = Memory.Malloc
+	utxo.Memory_MallocMany = Memory.MallocMany
+	utxo.Memory_Free = Memory.Free
 
 	if CFG.Memory.DataFilesKeep == 0 {
 		Services |= btc.SERVICE_NETWORK
@@ -533,6 +528,9 @@ func UpdateMemoryLimit() {
 		var utxo_bytes_used int64
 		if Memory != nil {
 			utxo_bytes_used = Memory.Bytes.Load()
+		}
+		if BlockChain != nil && BlockChain.Unspent != nil {
+			utxo_bytes_used += int64(BlockChain.Unspent.IndexSize())
 		}
 		new_limit := int64(CFG.Memory.MemoryLimitMB) << 20
 		if new_limit > utxo_bytes_used {

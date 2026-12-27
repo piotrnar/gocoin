@@ -12,10 +12,7 @@ import (
 
 // testSetup prepares an empty mempool on top of an empty, memory-only UTXO db.
 func testSetup() *utxo.UnspentDB {
-	db := new(utxo.UnspentDB)
-	for i := range db.HashMap {
-		db.HashMap[i] = make(map[utxo.UtxoKeyType]*[]byte)
-	}
+	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Rescan: true, VolatimeMode: true})
 	common.BlockChain = &chain.Chain{Unspent: db}
 	common.CFG.TXPool.RejectRecCnt = 100
 	common.CFG.TXPool.MaxTxWeight = 400e3
@@ -37,9 +34,7 @@ func testAddUtxoExt(db *utxo.UnspentDB, id int, value uint64, height uint32, pks
 	txid[0], txid[1], txid[2], txid[31] = byte(id), byte(id>>8), byte(id>>16), 0xaa
 	txid[24], txid[25], txid[26] = byte(id), byte(id>>8), byte(id>>16)
 	rec := &utxo.UtxoRec{TxID: txid, InBlock: height, Outs: []*utxo.UtxoTxOut{{PKScr: pkscr, Value: value}}}
-	var k utxo.UtxoKeyType
-	copy(k[:], txid[:])
-	db.HashMap[k[0]][k] = utxo.Serialize(rec, nil)
+	db.AddRecord(utxo.Serialize(rec, nil))
 	return
 }
 
