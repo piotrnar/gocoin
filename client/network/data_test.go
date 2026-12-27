@@ -19,6 +19,7 @@ const testAvgBlock = 1600e3
 
 func resetB2G() {
 	clear(BlocksToGet)
+	clear(BlocksToGetFailed)
 	clear(IndexToBlocksToGet)
 	clear(ReceivedBlocks)
 	clear(DiscardedBlocks)
@@ -132,6 +133,39 @@ func TestGetBlockDataOverdue(t *testing.T) {
 	defer common.BlockChainSynchronized.Store(false)
 	if !testPeer().GetBlockData() {
 		t.Fatal("when synchronized, a new block shall be asked from more peers at once")
+	}
+}
+
+// TestSideBranchBlocksToGet checks that blocks not higher than our top one do not count
+// as missing, and that we give up on them if nobody serves them.
+func TestSideBranchBlocksToGet(t *testing.T) {
+	easyChain(t)
+	fakeB2G(3) // heights 1001 to 1003
+	if !AnyBlocksToGetAbove(1000) || !AnyBlocksToGetAbove(1002) {
+		t.Fatal("missing blocks not noticed")
+	}
+	if AnyBlocksToGetAbove(1003) {
+		t.Fatal("side branch blocks shall not count as missing")
+	}
+
+	old := IndexToBlocksToGet[1001][0]
+	for idx, v := range BlocksToGet {
+		v.Started = time.Now()
+		if idx == old {
+			v.Started = v.Started.Add(-GiveUpOnBlockAfter)
+		}
+	}
+	giveUpOnBlocks(time.Now())
+	if len(BlocksToGet) != 3 {
+		t.Fatal("gave up on a block that was not being watched")
+	}
+	WatchAllBlocksToGet()
+	giveUpOnBlocks(time.Now())
+	if _, ok := BlocksToGet[old]; ok || len(BlocksToGet) != 2 || len(BlocksToGetFailed) != 2 {
+		t.Fatal("incorrect blocks given up:", len(BlocksToGet), len(BlocksToGetFailed))
+	}
+	if invalid, ok := DiscardedBlocks[old]; !ok || invalid {
+		t.Fatal("block given up shall not be marked as invalid")
 	}
 }
 

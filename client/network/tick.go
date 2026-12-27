@@ -608,35 +608,9 @@ func ConnectFriends() {
 	Mutex_net.Unlock()
 }
 
-func NetworkTick() {
-	now := time.Now()
-
-	if common.IsListenTCP() {
-		startTCPServer(now)
-	}
-
-	// Push GetHeaders if not in progress
-	Mutex_net.Lock()
-	var cnt_headers_in_progress int
-	var max_headers_got_cnt int
-	var _v *OneConnection
-	valid_peer_ids := make([]uint64, 0, len(OpenCons))
-	for _, v := range OpenCons {
-		v.Mutex.Lock()
-		valid_peer_ids = append(valid_peer_ids, v.PeerAddr.UniqID())
-		if !v.X.AllHeadersReceived || v.X.GetHeadersInProgress {
-			cnt_headers_in_progress++
-		} else if !v.X.LastHeadersEmpty {
-			if _v == nil || v.X.TotalNewHeadersCount > max_headers_got_cnt {
-				max_headers_got_cnt = v.X.TotalNewHeadersCount
-				_v = v
-			}
-		}
-		v.Mutex.Unlock()
-	}
-	conn_cnt := OutConsActive
-	Mutex_net.Unlock()
-
+// giveUpOnBlocks checks the blocks from BlocksToGetFailed: unpins those that their announcers are
+// not serving and drops the ones that nobody has served for too long.
+func giveUpOnBlocks(now time.Time, valid_peer_ids ...uint64) {
 	MutexRcv.Lock()
 	if len(BlocksToGetFailed) > 0 && now.After(BlocksToGetFailedCheck) {
 		new_BlocksToGetFailed := make(map[btc.BIDX]struct{})
@@ -687,6 +661,38 @@ func NetworkTick() {
 		}
 	}
 	MutexRcv.Unlock()
+}
+
+func NetworkTick() {
+	now := time.Now()
+
+	if common.IsListenTCP() {
+		startTCPServer(now)
+	}
+
+	// Push GetHeaders if not in progress
+	Mutex_net.Lock()
+	var cnt_headers_in_progress int
+	var max_headers_got_cnt int
+	var _v *OneConnection
+	valid_peer_ids := make([]uint64, 0, len(OpenCons))
+	for _, v := range OpenCons {
+		v.Mutex.Lock()
+		valid_peer_ids = append(valid_peer_ids, v.PeerAddr.UniqID())
+		if !v.X.AllHeadersReceived || v.X.GetHeadersInProgress {
+			cnt_headers_in_progress++
+		} else if !v.X.LastHeadersEmpty {
+			if _v == nil || v.X.TotalNewHeadersCount > max_headers_got_cnt {
+				max_headers_got_cnt = v.X.TotalNewHeadersCount
+				_v = v
+			}
+		}
+		v.Mutex.Unlock()
+	}
+	conn_cnt := OutConsActive
+	Mutex_net.Unlock()
+
+	giveUpOnBlocks(now, valid_peer_ids...)
 
 	if cnt_headers_in_progress == 0 {
 		if _v != nil {

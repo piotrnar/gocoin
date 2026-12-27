@@ -981,6 +981,31 @@ func BlocksToGetCnt() (res int) {
 	return
 }
 
+// AnyBlocksToGetAbove returns true if we still want to get any block higher than the given height.
+// The other ones only belong to side branches, and it may be that no peer is able to serve them.
+func AnyBlocksToGetAbove(height uint32) bool {
+	MutexRcv.Lock()
+	defer MutexRcv.Unlock()
+	for _, v := range BlocksToGet { // during the chain sync it ends almost immediately
+		if v.BlockTreeNode.Height > height {
+			return true
+		}
+	}
+	return false
+}
+
+// WatchAllBlocksToGet makes sure that we eventually give up on all the pending blocks, if
+// nobody serves them to us. Call it just after leaving the chain-sync mode, as the blocks
+// learned during that mode are not pinned to any peer, so nothing else would do it.
+func WatchAllBlocksToGet() {
+	MutexRcv.Lock()
+	for idx := range BlocksToGet {
+		BlocksToGetFailed[idx] = struct{}{}
+	}
+	BlocksToGetFailedCheck = time.Time{}
+	MutexRcv.Unlock()
+}
+
 // UnpinAllBlocksToGet removes the OnlyFetchFrom restriction from all the pending
 // blocks, so any peer can serve them to us. Called when getting back into the
 // chain-sync mode, after the node has fallen too far behind the header chain.

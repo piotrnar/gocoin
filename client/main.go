@@ -898,14 +898,17 @@ func main() {
 				// Now check if the chain is synchronized...
 				if (network.HeadersReceived.Get() > int(common.Get(&common.CFG.Net.MaxOutCons)/2) ||
 					peersdb.ConnectOnly != "" && network.HeadersReceived.Get() >= 1) &&
-					network.BlocksToGetCnt() == 0 && len(network.NetBlocks) == 0 &&
+					!network.AnyBlocksToGetAbove(common.Last.BlockHeight()) && len(network.NetBlocks) == 0 &&
 					network.CachedBlocksLen() == 0 {
-					// only when we have no pending blocks and rteceived header messages, startup_ticks can go down..
+					// Only when we have received header messages and have no pending blocks above our top one,
+					// startup_ticks can go down. Never wait for the lower ones, as they are from side branches
+					// (e.g. a stale block at the chain's tip) and there may be no peer to serve them to us.
 					if startup_ticks > 0 {
 						startup_ticks--
 						break
 					}
 					common.BlockChainSynchronized.Store(true)
+					network.WatchAllBlocksToGet()
 					if *exitat == -1 {
 						exit_now()
 					}
