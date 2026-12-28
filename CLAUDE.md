@@ -2,7 +2,8 @@
 
 ## Supported platforms
 
-Only 64-bit builds are supported and there will never be 32-bit ones. Do not build or test for 32-bit platforms (e.g. `GOARCH=386`), and do not report or fix problems that only affect them.
+- The client (`client/`) is 64-bit only and there will never be a 32-bit build of it. Do not build or test it for 32-bit platforms (e.g. `GOARCH=386`), and do not report or fix problems that only affect such builds.
+- The wallet (`wallet/`) and the tools (`tools/`) can be built in 32-bit mode, so they and all the packages that they use (mostly from `lib/`, but also `client/common` and `client/peersdb`) must keep working there.
 
 ## Changelog
 

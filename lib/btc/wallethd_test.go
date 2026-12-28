@@ -183,7 +183,7 @@ func TestChildren(t *testing.T) {
 	hdpub := hdwal.Pub()
 
 	for i := 0; i < 1000; i++ {
-		prv := hdwal.Child(uint32(i | 0x80000000))
+		prv := hdwal.Child(uint32(i) | 0x80000000)
 		if len(prv.Key) != 33 || prv.Key[0] != 0 {
 			t.Error("Bad private derivated key", i)
 		}
