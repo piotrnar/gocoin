@@ -158,7 +158,7 @@ func (c *OneConnection) ProcessInv(pl []byte) {
 				common.CountSafe("InvTxIgnored")
 			}
 		default:
-			common.CountSafePar("InvUnknTyp-", typ)
+			common.CountSafe("InvUnknTyp") // do not put the type in the name, as each counter stays in memory forever
 		}
 		of += 36
 	}
@@ -224,8 +224,8 @@ func NetRouteInvExt(typ uint32, h, wtxid *btc.Uint256, fromConn *OneConnection, 
 			}
 			if send_inv {
 				if len(v.PendingInvs) < 500 {
-					if typ, ok := v.InvDone.Map[hash2invid(inv[4:36])]; ok {
-						common.CountSafePar("SendInvSame-", typ)
+					if _, ok := v.InvDone.Map[hash2invid(inv[4:36])]; ok {
+						common.CountSafePar("SendInvSame-", typ) // our type, as the one from the map may be anything
 					} else {
 						v.PendingInvs = append(v.PendingInvs, inv)
 						cnt++

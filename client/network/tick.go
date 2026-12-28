@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"math/rand"
 	"net"
@@ -1090,7 +1089,10 @@ func (c *OneConnection) Run() {
 			if len(cmd.pl) >= 9 {
 				version := binary.LittleEndian.Uint64(cmd.pl[1:9])
 				c.Mutex.Lock()
-				if version > c.Node.SendCmpctVer {
+				if version != 1 && version != 2 {
+					// BIP152 says to ignore them. Do not put the version in the counter's name, as it may be anything.
+					c.cntInc("SendCmpctUnkn")
+				} else if version > c.Node.SendCmpctVer {
 					//fmt.Println(c.ConnID, "sendcmpct", cmd.pl[0])
 					c.Node.SendCmpctVer = version
 					c.Node.HighBandwidth = cmd.pl[0] == 1
@@ -1101,7 +1103,7 @@ func (c *OneConnection) Run() {
 			} else {
 				common.CountSafe("SendCmpctErr")
 				if len(cmd.pl) != 5 {
-					fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "sendcmpct", hex.EncodeToString(cmd.pl))
+					fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "sendcmpct", hexHead(cmd.pl))
 				}
 			}
 

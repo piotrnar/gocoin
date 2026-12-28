@@ -2,7 +2,6 @@ package txpool
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/piotrnar/gocoin/client/common"
@@ -217,9 +216,17 @@ func BlockUndone(bl *btc.Block) {
 			t2s.unmined()
 			common.CountSafe("TxUnmineOK")
 		} else {
-			fmt.Println("ERROR: TxUnmineFail:", ntx.Hash.String(), res)
+			// SpentOutputs has only 64-bit indexes, so if someone has made two outputs with the same one and got both
+			// of them spent in this block, then one of the spending txs cannot be put back (and so its children).
+			// Drop it, along with all the mempool's txs that spend it, as it is not in the UTXO db anymore.
 			common.CountSafePar("TxUnmineFail-", res)
-			os.Exit(1)
+			fmt.Println("Tx from the undone block not put back to the mempool:", ntx.Hash.String(), ReasonToString(res))
+			for vout := range tx.TxOut {
+				if rec, _ := spenderOf(&tx.Hash.Hash, uint32(vout)); rec != nil {
+					rec.Delete(true, 0)
+				}
+			}
+			DeleteRejectedByIdx(tx.Hash.BIdx(), false) // it is valid, so let it be downloaded again
 		}
 	}
 	removeExcessiveTxs() // now we can limit the mempool size, if it went too far

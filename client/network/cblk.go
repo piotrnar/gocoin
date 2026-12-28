@@ -189,10 +189,19 @@ func (c *OneConnection) fetchFullBlock() {
 	c.MutexSetBool(&c.X.GetBlocksDataNow, true)
 }
 
+// hexHead is for showing a broken message on the console. It may have megabytes, so only takes its beginning.
+func hexHead(pl []byte) string {
+	const max_len = 128
+	if len(pl) > max_len {
+		return fmt.Sprint(hex.EncodeToString(pl[:max_len]), "... (", len(pl), " bytes)")
+	}
+	return hex.EncodeToString(pl)
+}
+
 func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 	pl := cmd.pl
 	if len(pl) < 90 {
-		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error A", hex.EncodeToString(pl))
+		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error A", hexHead(pl))
 		c.DoS("CmpctBlkErrA")
 		return
 	}
@@ -269,7 +278,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 	offs := 88
 	shortidscnt, n = btc.VLen(pl[offs:])
 	if n == 0 || shortidscnt < 0 || n > 3 {
-		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B", hex.EncodeToString(pl))
+		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B", hexHead(pl))
 		c.DoS("CmpctBlkErrB")
 		return
 	}
@@ -278,13 +287,13 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 	shortids := make(map[uint64][]byte, shortidscnt)
 	for i := 0; i < int(shortidscnt); i++ {
 		if len(pl) < offs+6 {
-			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B2 (msg too short)", hex.EncodeToString(pl))
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B2 (msg too short)", hexHead(pl))
 			c.DoS("CmpctBlkErrB2")
 			return
 		}
 		shid := ShortIDToU64(pl[offs : offs+6])
 		if _, ok := shortids[shid]; ok {
-			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B3 (dup shortid val)", hex.EncodeToString(pl))
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error B3 (dup shortid val)", hexHead(pl))
 			c.DoS("CmpctBlkErrB3")
 			return
 		}
@@ -294,7 +303,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 
 	prefilledcnt, n = btc.VLen(pl[offs:])
 	if n == 0 || prefilledcnt < 0 || n > 3 {
-		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error C", hex.EncodeToString(pl))
+		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error C", hexHead(pl))
 		c.DoS("CmpctBlkErrC")
 		return
 	}
@@ -306,7 +315,7 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 	for i := 0; i < int(prefilledcnt); i++ {
 		idx, n = btc.VLen(pl[offs:])
 		if n == 0 || idx < 0 || n > 3 {
-			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error D", hex.EncodeToString(pl))
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error D", hexHead(pl))
 			c.DoS("CmpctBlkErrD")
 			return
 		}
@@ -316,14 +325,14 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 		// differential index let a crafted sequence of prefilled indexes push
 		// the cumulative value past len(col.Txs) and panic on the assignment.
 		if idx < 0 || idx >= len(col.Txs) {
-			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error F", hex.EncodeToString(pl))
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error F", hexHead(pl))
 			c.DoS("CmpctBlkErrF")
 			return
 		}
 		offs += n
 		n = btc.TxSize(pl[offs:])
 		if n == 0 {
-			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error E", hex.EncodeToString(pl))
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "cmpctblock error E", hexHead(pl))
 			c.DoS("CmpctBlkErrE")
 			return
 		}
@@ -442,9 +451,9 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 		er := common.BlockChain.PostCheckBlock(b2g.Block)
 		if er != nil {
 			fmt.Println(c.ConnID, "Corrupt CmpctBlkA")
-			os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0700)
-
 			if common.BlockChain.DataAuthentic(b2g.Block) {
+				// Only store the real blocks, as anything else a peer can make for free
+				os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0600)
 				fmt.Println("It was a wrongly mined one - clean it up")
 				DiscardBranch(b2g.BlockTreeNode)
 			} else {
@@ -485,14 +494,14 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 	pl := cmd.pl
 	if len(pl) < 33 {
-		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "blocktxn error A", hex.EncodeToString(pl))
+		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "blocktxn error A", hexHead(pl))
 		c.DoS("BlkTxnErrLen")
 		return
 	}
 	hash := btc.NewUint256(pl[:32])
 	le, n := btc.VLen(pl[32:])
 	if n == 0 || le < 0 || n > 3 {
-		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "blocktxn error B", hex.EncodeToString(pl))
+		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "blocktxn error B", hexHead(pl))
 		c.DoS("BlkTxnErrCnt")
 		return
 	}
@@ -595,9 +604,9 @@ func (c *OneConnection) ProcessBlockTxn(cmd *BCmsg) {
 	if er != nil {
 		fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "Corrupt CmpctBlkB")
 		//c.DoS("BadCmpctBlockB")
-		os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0700)
-
 		if common.BlockChain.DataAuthentic(b2g.Block) {
+			// Only store the real blocks, as anything else a peer can make for free
+			os.WriteFile(b2g.Hash.String()+".bin", b2g.Block.Raw, 0600)
 			fmt.Println("It was a wrongly mined one - clean it up")
 			DiscardBranch(b2g.BlockTreeNode)
 		} else {

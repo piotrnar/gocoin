@@ -194,6 +194,16 @@ func (ch *Chain) DataAuthentic(bl *btc.Block) bool {
 	if !bl.MerkleRootMatch() {
 		return false
 	}
+	if !bl.Txs[0].IsCoinBase() {
+		// A node of the merkle tree is a hash of 64 bytes. If these bytes happen to look like a transaction, then
+		// someone could send us only a part of a valid block's tree as its transactions, with the root still matching.
+		// Such a "block" can never have a proper coinbase (Bitcoin Core does the same check in IsBlockMutated).
+		for _, tx := range bl.Txs {
+			if tx.NoWitSize == 64 {
+				return false
+			}
+		}
+	}
 	ch.ApplyBlockFlags(bl)
 	return checkWitness(bl) == nil
 }
@@ -217,13 +227,14 @@ func (ch *Chain) PostCheckBlock(bl *btc.Block) (er error) {
 		//fmt.Println("New block", bl.Height, " Weight:", bl.BlockWeight, " Raw:", len(bl.Raw))
 	}
 
-	if !bl.Trusted.Get() {
-		// We need to be satoshi compatible
-		if len(bl.Txs) == 0 || bl.Txs[0] == nil || !bl.Txs[0].IsCoinBase() {
-			er = errors.New("CheckBlock() : first tx is not coinbase: " + bl.Hash.String() + " - RPC_Result:bad-cb-missing")
-			return
-		}
+	// We need to be satoshi compatible.
+	// Check it even for trusted blocks, as the rest of the code assumes that the first tx has an input
+	if len(bl.Txs) == 0 || bl.Txs[0] == nil || !bl.Txs[0].IsCoinBase() {
+		er = errors.New("CheckBlock() : first tx is not coinbase: " + bl.Hash.String() + " - RPC_Result:bad-cb-missing")
+		return
+	}
 
+	if !bl.Trusted.Get() {
 		// Enforce rule that the coinbase starts with serialized block height
 		if bl.Height >= ch.Consensus.BIP34Height {
 			if !bytes.HasPrefix(bl.Txs[0].TxIn[0].ScriptSig, script.UintToScript(bl.Height)) {

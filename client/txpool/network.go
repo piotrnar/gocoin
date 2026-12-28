@@ -69,6 +69,7 @@ type txChecked struct {
 	frommem     []bool                // which of them come from the mempool
 	rbf_tx_list map[*OneTxToSend]bool // the txs (with all their children) that need to be replaced
 	totinp, fee uint64
+	sigops      uint64 // set by checkSigops()
 	frommemcnt  uint32
 	final       bool // set to true if any of the inputs has a final sequence
 }
@@ -436,6 +437,43 @@ func verifyScripts(tx *btc.Tx, pos []*btc.TxOut) bool {
 	return ver_err_cnt == 0
 }
 
+// MAX_TX_SIGOPS_COST is the same limit as Bitcoin Core has in its relay policy.
+const MAX_TX_SIGOPS_COST = btc.MAX_BLOCK_SIGOPS_COST / 5
+
+// checkSigops counts the signature operations of the tx, before its scripts get executed.
+// Each of them may need the entire tx to be hashed again, so without a limit one tx could stall us for a long time.
+// Returns false if there are too many of them.
+func checkSigops(ntx *TxRcvd, chk *txChecked) bool {
+	tx := ntx.Tx
+	var witness, spent uint
+	legacy := btc.WITNESS_SCALE_FACTOR * tx.GetLegacySigOpCount()
+	for i := range tx.TxIn {
+		scr := chk.pos[i].Pk_script
+		if btc.IsP2SH(scr) {
+			legacy += btc.WITNESS_SCALE_FACTOR * btc.GetP2SHSigOpCount(tx.TxIn[i].ScriptSig)
+		} else if _, prog := btc.IsWitnessProgram(scr); prog == nil {
+			// The consensus rules count these ones in the tx that has created the output, but it is now when they execute.
+			spent += btc.WITNESS_SCALE_FACTOR * btc.GetSigOpCount(scr, true)
+		}
+		witness += tx.CountWitnessSigOps(i, scr)
+	}
+	chk.sigops = uint64(legacy + witness)
+	if ntx.Unmined || ntx.Local {
+		return true
+	}
+	if legacy > MAX_TX_SIGOPS_COST || spent > MAX_TX_SIGOPS_COST {
+		rejectTx(tx, TX_REJECTED_MANY_SIGOPS, nil)
+		return false
+	}
+	if legacy+witness > MAX_TX_SIGOPS_COST {
+		// like with TX_REJECTED_TOO_BIG, someone could have altered the witness data
+		common.CountSafe("TxRejected-SigopsWit")
+		ntx.BadWitness = true
+		return false
+	}
+	return true
+}
+
 // Only for the tests: called by processTxExt() right after it unlocks TxMutex, to change the mempool behind its back.
 var testHookUnlocked func()
 
@@ -460,6 +498,11 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 	if res != 0 {
 		return res, nil
 	}
+
+	if !checkSigops(ntx, chk) {
+		return TX_REJECTED_MANY_SIGOPS, nil
+	}
+	sigops := chk.sigops
 
 	if !ntx.Trusted { // Verify scripts
 		if unlock {
@@ -501,14 +544,6 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 		return TX_REJECTED_NOT_FINAL, nil
 	}
 
-	sigops := btc.WITNESS_SCALE_FACTOR * tx.GetLegacySigOpCount()
-	for i := range tx.TxIn {
-		if btc.IsP2SH(chk.pos[i].Pk_script) {
-			sigops += btc.WITNESS_SCALE_FACTOR * btc.GetP2SHSigOpCount(tx.TxIn[i].ScriptSig)
-		}
-		sigops += uint(tx.CountWitnessSigOps(i, chk.pos[i].Pk_script))
-	}
-
 	// remove the txs that are being replaced - children first
 	for len(chk.rbf_tx_list) > 0 {
 		var leaf *OneTxToSend
@@ -529,7 +564,7 @@ func processTxExt(ntx *TxRcvd, unlock bool) (byte, *OneTxToSend) {
 
 	rec := &OneTxToSend{Volume: chk.totinp, Local: ntx.Local, Fee: chk.fee,
 		Firstseen: start_time, Lastseen: start_time, Tx: tx, MemInputs: chk.frommem, MemInputCnt: chk.frommemcnt,
-		SigopsCost: uint64(sigops), Final: chk.final, VerifyTime: time.Since(start_time)}
+		SigopsCost: sigops, Final: chk.final, VerifyTime: time.Since(start_time)}
 
 	if old := TransactionsToSend[bidx]; old != nil {
 		// only possible for a tx from an undone block

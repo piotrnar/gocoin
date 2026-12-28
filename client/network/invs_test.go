@@ -106,3 +106,50 @@ func TestSendTxInvToRandomPeer(t *testing.T) {
 		t.Error("unknown tx sent")
 	}
 }
+
+// TestUnknownTypes checks that a peer cannot make us remember all the inv types or
+// versions of compact blocks that it comes up with, as separate counters.
+func TestUnknownTypes(t *testing.T) {
+	old_cons := OpenCons
+	defer func() { OpenCons = old_cons }()
+
+	const cnt = 1000
+	c := testPeer()
+	c.InvDone.Map = make(map[uint64]uint32)
+	common.CounterMutex.Lock()
+	before := len(common.Counter)
+	common.CounterMutex.Unlock()
+
+	pl := btc.AppendVlen(nil, cnt)
+	for i := uint32(0); i < cnt; i++ {
+		var h btc.Uint256
+		binary.LittleEndian.PutUint32(h.Hash[4:8], i)
+		pl = append(pl, testInv(1000+i, &h)...)
+	}
+	c.ProcessInv(pl)
+
+	OpenCons = map[uint64]*OneConnection{1: c}
+	for i := uint32(cnt - MAX_INV_HISTORY); i < cnt; i++ { // the older ones are already forgotten
+		var h btc.Uint256
+		binary.LittleEndian.PutUint32(h.Hash[4:8], i)
+		if NetRouteInvExt(MSG_BLOCK, &h, nil, nil, 0) != 0 {
+			t.Fatal("inv that the peer already has was sent")
+		}
+	}
+
+	common.CounterMutex.Lock()
+	added := len(common.Counter) - before
+	common.CounterMutex.Unlock()
+	if added > 4 {
+		t.Error("too many counters added:", added)
+	}
+}
+
+func TestHexHead(t *testing.T) {
+	if s := hexHead([]byte{1, 2, 3}); s != "010203" {
+		t.Error(s)
+	}
+	if s := hexHead(make([]byte, 1e6)); len(s) > 300 {
+		t.Error("too long:", len(s))
+	}
+}

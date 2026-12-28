@@ -1,6 +1,8 @@
 package txpool
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"math/rand"
 	"os"
 	"testing"
@@ -339,4 +341,112 @@ func TestFeeChunksBigCluster(t *testing.T) {
 			t.Fatal("wrong order of a chain at", i)
 		}
 	}
+}
+
+// Txs from an undone block, that spend outputs with the same index in SpentOutputs, cannot all be put back.
+// It used to exit the node - and again after each restart, as the block would still have to be undone.
+func TestUndoneBlockCollision(t *testing.T) {
+	db := testSetup()
+	u := testAddUtxo(db, 1, 100000)
+	v := [32]byte{0x77}
+	copy(v[24:], u[24:])
+	testAddUtxoTxid(db, v, 100000)
+
+	p := testTx(90000, 1, testOut(u, 0))
+	q := testTx(150000, 1, testOut(p.Hash.Hash, 0), testOut(v, 0)) // collides with its own parent
+	r := testTx(140000, 1, testOut(q.Hash.Hash, 0))
+	BlockUndone(testBlock(p, q, r))
+	if !testInPool(p) || testInPool(q) || testInPool(r) {
+		t.Fatal("wrong txs in the mempool", testInPool(p), testInPool(q), testInPool(r))
+	}
+	if len(TransactionsRejected) != 0 {
+		t.Fatal("valid txs left on the rejected list")
+	}
+	testMempoolOK(t)
+
+	testSetup()
+	db = common.BlockChain.Unspent
+	testAddUtxo(db, 1, 100000)
+	testAddUtxoTxid(db, v, 100000)
+	x := testTx(80000, 1, testOut(v, 0))           // takes the place of p
+	s := testTx(70000, 1, testOut(p.Hash.Hash, 0)) // its input does not exist anymore
+	BlockUndone(testBlock(p, x, s))
+	if testInPool(p) || !testInPool(x) || testInPool(s) {
+		t.Fatal("wrong txs in the mempool", testInPool(p), testInPool(x), testInPool(s))
+	}
+	testMempoolOK(t)
+}
+
+// Txs already in the mempool must go away, if the tx that they spend could not be put back from an undone block.
+func TestUndoneBlockCollisionChildren(t *testing.T) {
+	db := testSetup()
+	u := testAddUtxo(db, 1, 100000)
+	v := [32]byte{0x77}
+	copy(v[24:], u[24:])
+	testAddUtxoTxid(db, v, 100000)
+	p := testTx(90000, 1, testOut(u, 0))
+	q := testTx(150000, 1, testOut(p.Hash.Hash, 0), testOut(v, 0))
+
+	testAddUtxoTxid(db, q.Hash.Hash, 150000) // q is still mined
+	c := testTx(140000, 1, testOut(q.Hash.Hash, 0))
+	g := testTx(130000, 1, testOut(c.Hash.Hash, 0))
+	if testSubmit(c) != 0 || testSubmit(g) != 0 {
+		t.Fatal("setup txs rejected")
+	}
+	BlockUndone(testBlock(p, q))
+	if !testInPool(p) || testInPool(q) || testInPool(c) || testInPool(g) {
+		t.Fatal("wrong txs in the mempool", testInPool(p), testInPool(q), testInPool(c), testInPool(g))
+	}
+	testMempoolOK(t)
+}
+
+// A tx with too many signature operations must be refused before executing its scripts.
+func TestTooManySigops(t *testing.T) {
+	db := testSetup()
+	submit := func(tx *btc.Tx) (res byte, bad_witness bool) {
+		TxMutex.Lock()
+		AddPending(tx)
+		TxMutex.Unlock()
+		HandleNetTx(&TxRcvd{Tx: tx, FeedbackCB: func(n *TxRcvd, _ *OneTxToSend) { res, bad_witness = n.Result, n.BadWitness }})
+		return
+	}
+	// "0 IF <CHECKSIGs> ENDIF 1" - valid without executing any of them
+	scr := func(cnt int) []byte {
+		return append(append([]byte{0x00, 0x63}, bytes.Repeat([]byte{0xac}, cnt)...), 0x68, 0x51)
+	}
+	const max_cnt = MAX_TX_SIGOPS_COST / btc.WITNESS_SCALE_FACTOR
+	const per_input = max_cnt / 25 // because there can be only 201 opcodes in a script
+	var ins []btc.TxPrevOut
+	for i := 1; i <= 26; i++ {
+		ins = append(ins, testOut(testAddUtxoExt(db, i, 100000, 100, scr(per_input)), 0))
+	}
+
+	// too many in the scripts of the outputs being spent
+	x := testTx(1000, 1, ins...)
+	if res, bad := submit(x); res != TX_REJECTED_MANY_SIGOPS || bad || TransactionsRejected[x.Hash.BIdx()] == nil {
+		t.Fatal("inputs: expected MANY_SIGOPS, got", ReasonToString(res), bad)
+	}
+	x = testTx(1000, 1, ins[:25]...)
+	if res, _ := submit(x); res != 0 {
+		t.Fatal("tx within the limit rejected:", ReasonToString(res))
+	}
+
+	// too many in the tx itself
+	x = testTx(1000, 1, testOut(testAddUtxo(db, 100, 100000), 0))
+	x.TxOut[0].Pk_script = scr(max_cnt + 1)
+	x.SetHash(x.Serialize())
+	if res, bad := submit(x); res != TX_REJECTED_MANY_SIGOPS || bad {
+		t.Fatal("outputs: expected MANY_SIGOPS, got", ReasonToString(res), bad)
+	}
+
+	// too many in the witness, which could have been altered, so do not remember the txid
+	ws := scr(MAX_TX_SIGOPS_COST + 1)
+	h := sha256.Sum256(ws)
+	x = testTx(1000, 1, testOut(testAddUtxoExt(db, 101, 100000, 100, append([]byte{0, 32}, h[:]...)), 0))
+	x.SegWit = [][][]byte{{ws}}
+	x.SetHash(x.SerializeNew())
+	if res, bad := submit(x); res != TX_REJECTED_MANY_SIGOPS || !bad || TransactionsRejected[x.Hash.BIdx()] != nil {
+		t.Fatal("witness: expected MANY_SIGOPS, got", ReasonToString(res), bad)
+	}
+	testMempoolOK(t)
 }

@@ -549,3 +549,26 @@ func TestBlocksReady(t *testing.T) {
 	}
 	CachedBlocksDel(rec)
 }
+
+// TestMerkleNodeAsTx checks that a valid block does not get discarded, after someone has sent us a node of
+// its merkle tree (which has 64 bytes) as the block's only transaction.
+func TestMerkleNodeAsTx(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		easyChain(t)
+		tx := &btc.Tx{Version: 1, TxIn: []*btc.TxIn{{ScriptSig: make([]byte, 4)}}, TxOut: []*btc.TxOut{{Value: 1}}}
+		tx.SetHash(tx.Serialize())
+		if tx.Size != 64 {
+			t.Fatal("wrong size of the tx:", tx.Size)
+		}
+		raw := easyBlock(tx)
+		idx := btc.NewSha2Hash(raw[:80]).BIdx()
+		testPeer().ProcessNewHeader(raw[:80])
+		if trusted {
+			BlocksToGet[idx].BlockTreeNode.Trusted.Set()
+		}
+		testPeer().netBlockReceived(&BCmsg{pl: raw})
+		if _, discarded := DiscardedBlocks[idx]; discarded || BlocksToGet[idx] == nil {
+			t.Fatal("block discarded because of the faked transactions, trusted:", trusted)
+		}
+	}
+}
