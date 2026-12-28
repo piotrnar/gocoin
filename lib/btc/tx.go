@@ -469,13 +469,23 @@ func (tx *Tx) IsFinal(blockheight, timestamp uint32) bool {
 	return true
 }
 
+// txVLen is like VLen, but it also returns 0, 0 if the value was not encoded in the shortest possible way.
+// Satoshi's client rejects such transactions and blocks, so we must not accept (nor relay) them either.
+func txVLen(b []byte) (le int, var_int_siz int) {
+	le, var_int_siz = VLen(b)
+	if var_int_siz != 0 && var_int_siz != VLenSize(uint64(le)) {
+		return 0, 0
+	}
+	return
+}
+
 // decode fills the output with the data from the given bytes slice.
 // Returns the size it took in the buffer or zero in case of an error.
 func (txout *TxOut) decode(b []byte) (offs int) {
 	txout.Value = binary.LittleEndian.Uint64(b[0:8])
 	offs = 8
 
-	le, n := VLen(b[offs:])
+	le, n := txVLen(b[offs:])
 	if n == 0 {
 		return 0
 	}
@@ -495,7 +505,7 @@ func (txin *TxIn) decode(b []byte) (offs int) {
 	txin.Input.Vout = binary.LittleEndian.Uint32(b[32:36])
 	offs = 36
 
-	le, n := VLen(b[offs:])
+	le, n := txVLen(b[offs:])
 	if n == 0 {
 		return 0
 	}
@@ -563,7 +573,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 	}
 
 	// TxIn
-	le, n = VLen(b[offs:])
+	le, n = txVLen(b[offs:])
 	if n == 0 {
 		return nil, 0
 	}
@@ -582,7 +592,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 	}
 
 	// TxOut
-	le, n = VLen(b[offs:])
+	le, n = txVLen(b[offs:])
 	if n == 0 {
 		return nil, 0
 	}
@@ -608,7 +618,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 		var has_witness bool
 		var items [][]byte // the witness items of all the inputs are cut out from here
 		for i := range tx.TxIn {
-			le, n = VLen(b[offs:])
+			le, n = txVLen(b[offs:])
 			if n == 0 {
 				return nil, 0
 			}
@@ -624,7 +634,7 @@ func NewTx(b []byte) (tx *Tx, offs int) {
 			}
 			tx.SegWit[i], items = items[:le:le], items[le:]
 			for idx = 0; idx < le; idx++ {
-				lel, n = VLen(b[offs:])
+				lel, n = txVLen(b[offs:])
 				if n == 0 {
 					return nil, 0
 				}

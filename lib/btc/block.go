@@ -83,7 +83,7 @@ func (bl *Block) UpdateContent(data []byte) error {
 	}
 	bl.Raw = data
 	if len(data) > 80 {
-		bl.TxCount, bl.TxOffset = VLen(data[80:])
+		bl.TxCount, bl.TxOffset = txVLen(data[80:])
 		if bl.TxOffset == 0 {
 			return errors.New("block's txn_count field corrupt - RPC_Result:bad-blk-length")
 		}
@@ -119,7 +119,7 @@ func (bl *Block) Bits() uint32 {
 // returns error if block data inconsistent
 func (bl *Block) BuildTxListExt(dohash bool) (e error) {
 	if bl.TxCount == 0 {
-		bl.TxCount, bl.TxOffset = VLen(bl.Raw[80:])
+		bl.TxCount, bl.TxOffset = txVLen(bl.Raw[80:])
 		if bl.TxCount == 0 || bl.TxOffset == 0 {
 			e = errors.New("block's txn_count field corrupt - RPC_Result:bad-blk-length")
 			return

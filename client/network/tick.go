@@ -1050,7 +1050,10 @@ func (c *OneConnection) Run() {
 			c.SendRawMsg("pong", re, false)
 
 		case "pong":
-			c.HandlePong(cmd.pl)
+			// nil (empty payload) would be taken for a timeout, letting the peer report a fake ping time
+			if len(cmd.pl) > 0 {
+				c.HandlePong(cmd.pl)
+			}
 
 		case "getheaders":
 			c.GetHeaders(cmd.pl)

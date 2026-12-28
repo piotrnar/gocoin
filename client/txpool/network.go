@@ -193,7 +193,7 @@ func checkTx(ntx *TxRcvd, recheck bool) (byte, *txChecked) {
 		}
 
 		if txinmem := getMempoolTx(&tx.TxIn[i].Input.Hash); txinmem != nil {
-			if int(tx.TxIn[i].Input.Vout) >= len(txinmem.TxOut) {
+			if uint64(tx.TxIn[i].Input.Vout) >= uint64(len(txinmem.TxOut)) { // int could be negative on 32-bit
 				rejectTx(ntx.Tx, TX_REJECTED_BAD_INPUT, nil)
 				return TX_REJECTED_BAD_INPUT, nil
 			}

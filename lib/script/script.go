@@ -360,7 +360,7 @@ func evalScript(p []byte, stack *scrStack, checker *SigChecker, ver_flags uint32
 		}
 	}()
 
-	var exestack scrStack
+	var exestack condStack
 	var altstack scrStack
 	pbegincodehash, idx, opcnt := 0, 0, 0
 	checkMinVals := (ver_flags & VER_MINDATA) != 0
@@ -369,7 +369,7 @@ func evalScript(p []byte, stack *scrStack, checker *SigChecker, ver_flags uint32
 	execdata.M_codeseparator_pos_init = true
 
 	for ; idx < len(p); opcode_pos++ {
-		inexec := exestack.nofalse()
+		inexec := exestack.allTrue()
 
 		// Read instruction
 		opcode, pushval, n, e := btc.GetOpcode(p[idx:])
@@ -496,25 +496,27 @@ func evalScript(p []byte, stack *scrStack, checker *SigChecker, ver_flags uint32
 				if DBG_SCR {
 					fmt.Println(inexec, "if pushing", val, "...")
 				}
-				exestack.pushBool(val)
+				exestack.push(val)
 
 			/* - not handled
 			   OP_VERIF = 0x65,
 			   OP_VERNOTIF = 0x66,
 			*/
 			case 0x67: //OP_ELSE
-				if exestack.size() == 0 {
+				if exestack.size == 0 {
 					if DBG_ERR {
 						fmt.Println("exestack empty in OP_ELSE")
 					}
+					return false
 				}
-				exestack.pushBool(!exestack.popBool())
+				exestack.toggleTop()
 
 			case 0x68: //OP_ENDIF
-				if exestack.size() == 0 {
+				if exestack.size == 0 {
 					if DBG_ERR {
 						fmt.Println("exestack empty in OP_ENDIF")
 					}
+					return false
 				}
 				exestack.pop()
 
@@ -1351,7 +1353,7 @@ func evalScript(p []byte, stack *scrStack, checker *SigChecker, ver_flags uint32
 		stack.print()
 	}
 
-	if exestack.size() > 0 {
+	if exestack.size > 0 {
 		if DBG_ERR {
 			fmt.Println("Unfinished if..")
 		}

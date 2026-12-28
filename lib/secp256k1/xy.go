@@ -1,6 +1,7 @@
 package secp256k1
 
 import (
+	"bytes"
 	"fmt"
 )
 
@@ -18,11 +19,26 @@ func (ge *XY) Print(lab string) {
 	fmt.Println(lab+".Y:", ge.Y.String())
 }
 
+// field_p is the order of the field (big endian) - coordinates of a point must be below it.
+var field_p = []byte{
+	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFC, 0x2F,
+}
+
+// ParsePubkey returns false if the data is not a valid public key, including when the point is not on
+// the curve. This is a consensus rule and it also protects from the invalid curve attacks.
 func (elem *XY) ParsePubkey(pub []byte) bool {
+	elem.Infinity = false
 	if len(pub) == 33 && (pub[0] == 0x02 || pub[0] == 0x03) {
+		if bytes.Compare(pub[1:33], field_p) >= 0 {
+			return false
+		}
 		elem.X.SetB32(pub[1:33])
 		elem.SetXO(&elem.X, pub[0] == 0x03)
 	} else if len(pub) == 65 && (pub[0] == 0x04 || pub[0] == 0x06 || pub[0] == 0x07) {
+		if bytes.Compare(pub[1:33], field_p) >= 0 || bytes.Compare(pub[33:65], field_p) >= 0 {
+			return false
+		}
 		elem.X.SetB32(pub[1:33])
 		elem.Y.SetB32(pub[33:65])
 		if (pub[0] == 0x06 || pub[0] == 0x07) && elem.Y.IsOdd() != (pub[0] == 0x07) {
@@ -31,13 +47,18 @@ func (elem *XY) ParsePubkey(pub []byte) bool {
 	} else {
 		return false
 	}
-	return true
+	// SetXO() gives a point that is not on the curve, if there is no point with such X
+	return elem.IsValid()
 }
 
+// ParseXOnlyPubkey returns false if there is no point on the curve with the given X coordinate.
 func (elem *XY) ParseXOnlyPubkey(pub []byte) bool {
+	if len(pub) != 32 || bytes.Compare(pub, field_p) >= 0 {
+		return false
+	}
 	elem.X.SetB32(pub)
 	elem.SetXO(&elem.X, false)
-	return true
+	return elem.IsValid()
 }
 
 // Bytes returns the serialized key in uncompressed format "<04> <X> <Y>"

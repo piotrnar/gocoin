@@ -219,12 +219,15 @@ const (
 // SendAuth sends our public key and a random challenge (only used by other gocoin nodes).
 // The peer proves its identity by sending the challenge back inside "authack", which
 // is encrypted with the key that only the owners of both private keys can calculate.
+// The last byte says that we know version 2 of the protocol (see auth.go). The nodes which
+// don't, ignore it, just as the one at the end of our "authack".
 func (c *OneConnection) SendAuth() {
 	c.authChallenge = make([]byte, authChallengeLen)
 	rand.Read(c.authChallenge)
 	msg := new(bytes.Buffer)
 	msg.Write(common.PublicKeyBin)
 	msg.Write(c.authChallenge)
+	msg.WriteByte(authVersion)
 	c.SendRawMsg("xauth", msg.Bytes(), false)
 }
 
@@ -246,22 +249,6 @@ func (c *OneConnection) AuthRvcd(pl []byte) {
 	if !secp256k1.Multiply(pl[:33], common.SecretKey, shared_secret[:]) {
 		return
 	}
-	var er error
-	var dat aesData
-	var aeskey [32]byte
-	btc.ShaHash(shared_secret[:], aeskey[:])
-	if dat.Block, er = aes.NewCipher(aeskey[:]); er != nil {
-		fmt.Println("aes.NewCipher:", er.Error())
-		return
-	}
-	if dat.AEAD, er = cipher.NewGCM(dat.Block); er != nil {
-		fmt.Println("cipher.NewGCM:", er.Error())
-		return
-	}
-	dat.nonceSize = dat.AEAD.NonceSize()
-	c.aesData = &dat
-	//fmt.Println(c.PeerAddr.Ip(), "- secure context established")
-
 	FriendsAccess.Lock()
 	for _, pub := range AuthPubkeys {
 		if bytes.Equal(pub, pl[:33]) {
@@ -270,13 +257,52 @@ func (c *OneConnection) AuthRvcd(pl []byte) {
 		}
 	}
 	FriendsAccess.Unlock()
+
+	// Exactly this length, as older versions of the protocol had other data there
+	if len(pl) == 33+authChallengeLen+1 && pl[33+authChallengeLen] >= authVersion {
+		peerChallenge := pl[33 : 33+authChallengeLen]
+		if c.authChallenge == nil {
+			return // we did not send "xauth", so the peer cannot have the keys either
+		}
+		if bytes.Equal(pl[:33], common.PublicKeyBin) && bytes.Equal(peerChallenge, c.authChallenge) {
+			c.Disconnect(false, "AuthReflected")
+			return
+		}
+		ses, er := newAuthSession(shared_secret[:], common.PublicKeyBin, pl[:33], c.authChallenge, peerChallenge)
+		if er != nil {
+			fmt.Println("newAuthSession:", er.Error())
+			return
+		}
+		ses.sealing = c.authPubkey != nil
+		c.Mutex.Lock()
+		c.session = ses
+		c.Mutex.Unlock()
+	} else {
+		var er error
+		var dat aesData
+		var aeskey [32]byte
+		btc.ShaHash(shared_secret[:], aeskey[:])
+		if dat.Block, er = aes.NewCipher(aeskey[:]); er != nil {
+			fmt.Println("aes.NewCipher:", er.Error())
+			return
+		}
+		if dat.AEAD, er = cipher.NewGCM(dat.Block); er != nil {
+			fmt.Println("cipher.NewGCM:", er.Error())
+			return
+		}
+		dat.nonceSize = dat.AEAD.NonceSize()
+		c.Mutex.Lock()
+		c.aesData = &dat
+		c.Mutex.Unlock()
+	}
+
 	if c.authPubkey == nil {
 		return // not one of our friends
 	}
 
 	// Answer the challenge. Our public key is included, so the message cannot be
 	// reflected back to us, pretending to be the peer's answer to our own challenge.
-	msg := bytes.NewBuffer(make([]byte, 0, authAckLen))
+	msg := bytes.NewBuffer(make([]byte, 0, authAckLen+1))
 	msg.Write(pl[33 : 33+authChallengeLen])
 	msg.Write(common.PublicKeyBin)
 	if common.BlockChainSynchronized.Load() {
@@ -289,6 +315,7 @@ func (c *OneConnection) AuthRvcd(pl []byte) {
 	msg.Write(common.Last.Block.BlockHash.Hash[:])
 	binary.Write(msg, binary.LittleEndian, uint32(common.Last.Block.Height))
 	common.Last.Mutex.Unlock()
+	msg.WriteByte(authVersion)
 	c.SendRawMsg("authack", msg.Bytes(), true)
 }
 
@@ -307,6 +334,12 @@ func (c *OneConnection) AuthAckRcvd(cmd *BCmsg) {
 		!bytes.Equal(pl[authChallengeLen:authChallengeLen+33], c.authPubkey) {
 		common.CountSafe("AuthAckInvalid")
 		c.Disconnect(false, "InvalidAuthAck")
+		return
+	}
+	// Both of us know version 2, so someone must have altered an "xauth" to make us not use it
+	if c.session == nil && len(pl) == authAckLen+1 && pl[authAckLen] >= authVersion {
+		common.CountSafe("AuthDowngrade")
+		c.Disconnect(false, "AuthDowngrade")
 		return
 	}
 	of := authChallengeLen + 33

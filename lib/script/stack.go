@@ -22,6 +22,43 @@ func init() {
 	}
 }
 
+// condStack keeps the state of the nested OP_IF blocks. There can be a huge number of them (tapscript
+// has no limit of opcodes) and we need to know before each opcode whether it shall be executed, so do not
+// keep all the values - the position of the first false one is enough, as there is no way to reach above it.
+type condStack struct {
+	size        int
+	first_false int // counting from one, zero if all the values are true
+}
+
+func (s *condStack) allTrue() bool {
+	return s.first_false == 0
+}
+
+func (s *condStack) push(v bool) {
+	s.size++
+	if !v && s.first_false == 0 {
+		s.first_false = s.size
+	}
+}
+
+// pop must not be called on an empty stack
+func (s *condStack) pop() {
+	if s.first_false == s.size {
+		s.first_false = 0
+	}
+	s.size--
+}
+
+// toggleTop negates the top value. It must not be called on an empty stack.
+func (s *condStack) toggleTop() {
+	switch s.first_false {
+	case 0:
+		s.first_false = s.size
+	case s.size:
+		s.first_false = 0
+	} // otherwise it does not matter, as there is a false value below the top one
+}
+
 func (s *scrStack) copy_from(x *scrStack) {
 	// leave some space for the elements that the script is going to push
 	s.data = append(make([][]byte, 0, len(x.data)+4), x.data...)
@@ -196,15 +233,6 @@ func (s *scrStack) pop() (d []byte) {
 	d = s.data[l-1]
 	s.data = s.data[:l-1]
 	return
-}
-
-func (s *scrStack) nofalse() bool {
-	for i := range s.data {
-		if !bts2bool(s.data[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *scrStack) size() int {

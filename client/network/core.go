@@ -191,7 +191,8 @@ type OneConnection struct {
 	writing_thread_push chan bool
 
 	net.Conn
-	*aesData // used for sending secured messages to/from authenticated hosts
+	*aesData              // used for sending secured messages to/from authenticated hosts
+	session  *authSession // used instead of aesData, if the peer knows version 2 of the protocol
 	*peersdb.PeerAddr
 	unfinished_getdata *bytes.Buffer
 
@@ -224,6 +225,7 @@ type OneConnection struct {
 		datlen  uint
 		hdr     [24]byte
 		decrypt bool
+		vouched bool // version 2: the sender has verified the data
 		magicok bool
 	}
 
@@ -435,7 +437,10 @@ func (c *OneConnection) SendRawMsg(cmd string, pl []byte, encrypt bool) (e error
 
 	if !c.broken {
 		need := len(pl) + 24
-		if encrypt && c.aesData != nil {
+		sealed := c.session != nil && c.session.sealing
+		if sealed {
+			need += c.session.send.Overhead()
+		} else if encrypt && c.aesData != nil {
 			need += c.aesData.nonceSize + c.aesData.AEAD.Overhead() // encryption makes it longer
 		}
 		if !c.makeSendRoom(need) {
@@ -465,17 +470,24 @@ func (c *OneConnection) SendRawMsg(cmd string, pl []byte, encrypt bool) (e error
 		copy(sbuf[0:4], common.Magic[:])
 		copy(sbuf[4:16], cmd)
 
-		if encrypt {
+		if sealed {
+			length := uint32(len(pl)+c.session.send.Overhead()) | msgFlagSealed
+			if encrypt {
+				length |= msgFlagVouched
+			}
+			binary.LittleEndian.PutUint32(sbuf[16:20], length)
+			pl = c.session.seal(sbuf[4:20], pl)
+		} else if encrypt {
 			var er error
 			if pl, er = c.Encrypt(pl); er != nil {
 				c.Mutex.Unlock()
 				fmt.Println("Encryption failed:", er.Error())
 				return er
 			}
-			binary.LittleEndian.PutUint32(sbuf[16:20], uint32(len(pl))|0x80000000)
+			binary.LittleEndian.PutUint32(sbuf[16:20], uint32(len(pl))|msgFlagSealed)
 		} else { // if the node sent us xauth, it will not check the cehcksum, so save time
 			binary.LittleEndian.PutUint32(sbuf[16:20], uint32(len(pl)))
-			if c.aesData == nil {
+			if c.aesData == nil && c.session == nil {
 				sh := btc.Sha2Sum(pl[:])
 				copy(sbuf[20:24], sh[:4])
 			}
@@ -658,8 +670,13 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 				c.recv.cmd = unknownCmd
 			}
 			c.recv.pl_len = uint(binary.LittleEndian.Uint32(c.recv.hdr[16:20]))
-			if c.recv.decrypt = (c.recv.pl_len & 0x80000000) != 0; c.recv.decrypt {
-				c.recv.pl_len &= 0x7fffffff
+			c.recv.vouched = false
+			if c.recv.decrypt = (c.recv.pl_len & msgFlagSealed) != 0; c.recv.decrypt {
+				c.recv.pl_len &^= msgFlagSealed
+				if c.session != nil {
+					c.recv.vouched = (c.recv.pl_len & msgFlagVouched) != 0
+					c.recv.pl_len &^= msgFlagVouched
+				}
 			}
 			c.Mutex.Unlock()
 		} else {
@@ -672,17 +689,27 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 	}
 
 	// Check it before anything below needs the key (any peer can set the "encrypted" bit).
-	if c.recv.decrypt && c.aesData == nil {
+	if c.recv.decrypt && c.aesData == nil && c.session == nil {
 		fmt.Println(c.PeerAddr.Ip(), "- got encrypted msg", c.recv.cmd, "but have no key")
 		c.DoS("MsgNoKey")
+		return
+	}
+	if !c.recv.decrypt && c.session != nil && c.session.recvCnt > 0 {
+		c.authFailed("AuthPlainMsg") // once he has started sealing, he never stops
 		return
 	}
 
 	if c.recv.pl_len > 0 {
 		if c.recv.dat == nil {
 			msi := maxmsgsize(c.recv.cmd)
+			if !c.X.Authorized && (c.recv.cmd == "getmp" || c.recv.cmd == "peers") {
+				msi = 1024 // we ignore it anyway, so do not let anyone make us allocate megabytes
+			}
 			if c.recv.decrypt {
-				msi += 16 + uint(c.aesData.nonceSize)
+				msi += 16 // GCM tag
+				if c.session == nil {
+					msi += uint(c.aesData.nonceSize)
+				}
 			}
 			if c.recv.pl_len > msi {
 				c.DoS("Big-" + c.recv.cmd)
@@ -724,10 +751,20 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 	}
 
 	if c.recv.decrypt {
-		plain, er := c.Decrypt(c.recv.dat)
+		var plain []byte
+		var er error
+		if c.session != nil {
+			plain, er = c.session.open(c.recv.hdr[4:20], c.recv.dat)
+		} else {
+			plain, er = c.Decrypt(c.recv.dat)
+		}
 		if er != nil {
 			fmt.Println(c.PeerAddr.Ip(), "- decryption error:", er.Error())
-			c.DoS("MsgAuthError")
+			if c.session != nil {
+				c.authFailed("MsgAuthError")
+			} else {
+				c.DoS("MsgAuthError")
+			}
 			return
 		}
 		c.recv.dat = plain
@@ -747,7 +784,8 @@ func (c *OneConnection) FetchMessage() (ret *BCmsg, timeout_or_data bool) {
 	ret.pl = c.recv.dat
 	if c.recv.decrypt {
 		ret.crypted = true
-		ret.trusted = c.X.Authorized
+		// in version 1 encrypting the message means vouching for its data
+		ret.trusted = c.X.Authorized && (c.session == nil || c.recv.vouched)
 	}
 
 	c.Mutex.Lock()

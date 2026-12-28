@@ -11,6 +11,10 @@ import (
 func verify_ref(sig *Signature, pubkey *XY, message *Number) bool {
 	var sn, u1, u2, r2 Number
 
+	if !sig.S.is_below(&TheCurve.Order) {
+		return false
+	}
+
 	sn.mod_inv(&sig.S, &TheCurve.Order)
 	u1.mod_mul(&sn, message, &TheCurve.Order)
 	u2.mod_mul(&sn, &sig.R, &TheCurve.Order)
@@ -134,10 +138,10 @@ func TestSigVerifyRandom(t *testing.T) {
 		}
 		check(&sig, &msg, 1, "valid")
 
-		// S above the order is equivalent to S (it has always been like this)
+		// S above the order must be rejected, as the reference client does it
 		bad.R.Set(&sig.R.Int)
 		bad.S.Add(&sig.S.Int, &TheCurve.Order.Int)
-		check(&bad, &msg, 1, "S+N")
+		check(&bad, &msg, 0, "S+N")
 
 		// R above the order must never verify
 		bad.S.Set(&sig.S.Int)

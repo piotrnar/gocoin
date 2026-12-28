@@ -5,6 +5,12 @@
 * Client/TextUI: command "defrag map" gives back the memory left unused by the UTXO index, which is also done automatically every 5 minutes
 * Lib/Memory: defragmenting gives the pages without any records back to the system also when there is nothing else to move
 * Tools/utxo: switch "-gc" only sets the GC target percentage, as the UTXO records are never stored in Go's heap; fixed switch "-n" (concurrent threads), which made the conversion hang
+* Lib/Script: fixed a tapscript with deeply nested OP_IF's taking a time growing with the square of its length to execute - a single crafted transaction (which did not even need to pay a fee) could stall the node for tens of seconds, and a block with such scripts for many minutes
+* Lib/secp256k1: public keys that are not on the curve (or have coordinates not below the field's prime), as well as signatures with S not below the curve's order, are refused now, the same as Bitcoin Core does it - accepting them could make the node follow a different chain than the rest of the network, and a peer could try to use such a key to extract bits of the node's authentication private key
+* Lib/btc: transactions and blocks having numbers encoded in a non-minimal way (CompactSize) are rejected, as Bitcoin Core does it
+* Client/Net: an unauthorized peer can no longer make the node allocate megabytes of memory with a "getmp" or "peers" message header; a "pong" with no payload is ignored (it let a peer pretend to have a very low ping, so it would not get disconnected)
+* Client/TXPool: fixed a crash of 32-bit builds, which could be triggered remotely with a transaction spending a non-existing output (of a very high index) of a transaction from the mempool
+* Client/Net: fixed the authentication between gocoin nodes, which let anyone without a key get authorized (and so become immune to bans) by relaying messages between two friends, and made it possible to replay encrypted messages - with the new version of the protocol every connection has its own keys and all the messages from an authorized node are encrypted; it is used when both nodes have it (the older ones can still connect, but without this protection)
 
 1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now

@@ -25,12 +25,17 @@ func SchnorrVerify(pkey, sig, msg []byte) (ret bool) {
 	var _s, _e Number
 
 	rx.SetB32(sig[:32])
-	pk.ParseXOnlyPubkey(pkey)
+	if !pk.ParseXOnlyPubkey(pkey) {
+		return false
+	}
 
 	SchnorrsigChallenge(&_e, sig[:32], msg, pkey)
 	_e.sub(&TheCurve.Order, &_e)
 
 	_s.SetBytes(sig[32:])
+	if !_s.is_below(&TheCurve.Order) {
+		return false
+	}
 	pkj.SetXY(&pk)
 	pkj.ECmult(&rj, &_e, &_s)
 
@@ -139,7 +144,9 @@ func SchnorrSign(m, sk, a []byte) []byte {
 
 func CheckPayToContract(m_keydata, base, hash []byte, parity bool) bool {
 	var base_point XY
-	base_point.ParseXOnlyPubkey(base)
+	if !base_point.ParseXOnlyPubkey(base) {
+		return false
+	}
 	return base_point.XOnlyPubkeyTweakAddCheck(m_keydata, parity, hash)
 }
 

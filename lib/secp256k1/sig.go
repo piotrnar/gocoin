@@ -39,8 +39,9 @@ func (r *Signature) ParseBytes(sig []byte) int {
 func (sig *Signature) Verify(pubkey *XY, message *Number) bool {
 	var sn, u1, u2 Number
 
-	// The X coordinate gets reduced mod N, so R outside of the range <0, N) can never match it
-	if sig.R.Sign() < 0 || sig.R.Cmp(&TheCurve.Order.Int) >= 0 {
+	// The X coordinate gets reduced mod N, so R outside of the range <0, N) can never match it.
+	// S must be checked too, as otherwise S+N would be accepted as well, contrary to the consensus.
+	if sig.R.Sign() < 0 || sig.R.Cmp(&TheCurve.Order.Int) >= 0 || sig.S.Cmp(&TheCurve.Order.Int) >= 0 {
 		return false
 	}
 
