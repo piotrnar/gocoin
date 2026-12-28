@@ -1,5 +1,9 @@
 # Gocoin - instructions for Claude Code
 
+## Supported platforms
+
+Only 64-bit builds are supported and there will never be 32-bit ones. Do not build or test for 32-bit platforms (e.g. `GOARCH=386`), and do not report or fix problems that only affect them.
+
 ## Changelog
 
 Every time you modify the code in this repo, also update `changelog.txt` (in the repo's root) as a part of the same change.
