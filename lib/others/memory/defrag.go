@@ -2,7 +2,6 @@ package memory
 
 import (
 	"fmt"
-	"reflect"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -27,7 +26,7 @@ func (a *Allocator) Trace(on bool) {
 // Each class has independent page lists and free lists, so they can be
 // defragmented concurrently. Only the shared counters (Bytes, Allocs,
 // SharedMmaps) need atomic access.
-func (a *Allocator) DefragAllImproved(relocate func(oldslice, newslice *[]byte)) (cnt int) {
+func (a *Allocator) DefragAllImproved(relocate func(oldrec, newrec *Rec)) (cnt int) {
 	var wg sync.WaitGroup
 	var totalCnt atomic.Int64
 	var totalBytes atomic.Int64
@@ -67,7 +66,7 @@ func (a *Allocator) DefragAllImproved(relocate func(oldslice, newslice *[]byte))
 // All per-class fields (lists, pages, firstPage, lastPage, pageCount, freeSlots, cap)
 // are safe to access without synchronization because each class is processed by
 // exactly one goroutine.
-func (a *Allocator) defragClass(class int, relocate func(oldslice, newslice *[]byte)) (cnt, deltaBytes, deltaMmaps int) {
+func (a *Allocator) defragClass(class int, relocate func(oldrec, newrec *Rec)) (cnt, deltaBytes, deltaMmaps int) {
 	cap := int(a.cap[class])
 
 	potentialFreePages := int(a.freeSlots[class]) / cap
@@ -180,15 +179,11 @@ func (a *Allocator) defragClass(class int, relocate func(oldslice, newslice *[]b
 					deltaMmaps++
 				}
 				// Copy data
-				oldSlice := (*reflect.SliceHeader)(unsafe.Pointer(slotAddr))
-				os := (*[]byte)(unsafe.Pointer(oldSlice))
-				newSlice := (*reflect.SliceHeader)(unsafe.Pointer(newAddr))
-				ns := (*[]byte)(unsafe.Pointer(newSlice))
-				newSlice.Data = uintptr(newAddr + 24)
-				newSlice.Len = oldSlice.Len
-				newSlice.Cap = oldSlice.Cap
-				copy(*ns, *os)
-				relocate(os, ns)
+				oldRec := (*Rec)(unsafe.Pointer(slotAddr))
+				newRec := (*Rec)(unsafe.Pointer(newAddr))
+				newRec.size = oldRec.size
+				copy(newRec.Bytes(), oldRec.Bytes())
+				relocate(oldRec, newRec)
 				cnt++
 				// Free old slot (page is evacuating, so slot won't re-enter free list)
 				a.classFree(class, slotAddr)

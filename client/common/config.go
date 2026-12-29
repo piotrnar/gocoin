@@ -353,7 +353,7 @@ func InitConfig() {
 
 	Memory = memory.NewAllocator()
 	fmt.Printf("Using optimized memory package with %d sizes up to %d for UTXO records\n",
-		Memory.ClassCont, Memory.MaxSharedSize-24)
+		Memory.ClassCont, Memory.MaxSharedSize-memory.RecHeaderSize)
 	utxo.Memory_Malloc = Memory.Malloc
 	utxo.Memory_MallocMany = Memory.MallocMany
 	utxo.Memory_Free = Memory.Free
@@ -510,7 +510,7 @@ func Reset() {
 func DefragUTXOMem() {
 	sta := time.Now()
 	bts_before := Memory.Bytes.Load()
-	rec_cnt := Memory.DefragAllImproved(func(oldRec, newRec *[]byte) {
+	rec_cnt := Memory.DefragAllImproved(func(oldRec, newRec *memory.Rec) {
 		BlockChain.Unspent.Relocate(oldRec, newRec)
 	})
 

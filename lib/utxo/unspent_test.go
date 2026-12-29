@@ -54,7 +54,7 @@ func TestFullUtxoRec(t *testing.T) {
 	if len(rec.Outs[2].PKScr) != 25 {
 		t.Error("Outs[2] bad script")
 	}
-	if !bytes.Equal(raw, *Serialize(rec, nil)) {
+	if !bytes.Equal(raw, Serialize(rec, nil).Bytes()) {
 		t.Error("Serialize error")
 	}
 }
@@ -198,7 +198,7 @@ func TestRemoveOuts(t *testing.T) {
 					rec.SetOut(i, uint64(rnd.Int63n(21e14)), scripts[rnd.Intn(len(scripts))])
 				}
 			}
-			dat := *Serialize(&rec, nil)
+			dat := Serialize(&rec, nil).Bytes()
 			spent := make([]bool, len(rec.Outs))
 			for i, how_many := 0, rnd.Intn(4); i < len(spent); i++ {
 				spent[i] = rnd.Intn(4) <= how_many
@@ -211,7 +211,7 @@ func TestRemoveOuts(t *testing.T) {
 				}
 			}
 			exp, got := Serialize(exp_rec, nil), removeOuts(dat, spent)
-			if (exp == nil) != (got == nil) || exp != nil && !bytes.Equal(*exp, *got) {
+			if (exp == nil) != (got == nil) || exp != nil && !bytes.Equal(exp.Bytes(), got.Bytes()) {
 				t.Fatal("compressed:", compressed, " record", n, "\n", got, "\n", exp)
 			}
 		}

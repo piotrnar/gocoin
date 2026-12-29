@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 )
 
 // contentOf returns copies of all the records, checking the size of the data on the way.
@@ -17,9 +18,9 @@ func contentOf(t *testing.T, db *UnspentDB) (res map[[32]byte]string) {
 	var size int64
 	res = make(map[[32]byte]string)
 	for i := 0; i < MapsCnt; i++ {
-		db.BrowseMap(i, func(v *[]byte) {
-			res[[32]byte(*v)] = string(*v)
-			size += int64(len(*v))
+		db.BrowseMap(i, func(v *memory.Rec) {
+			res[[32]byte(v.Bytes())] = string(v.Bytes())
+			size += int64(v.Len())
 		})
 	}
 	if size != db.dataSize.Load() {

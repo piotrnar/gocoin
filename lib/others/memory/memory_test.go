@@ -36,21 +36,21 @@ func TestSizes(t *testing.T) {
 	a := NewAllocator()
 	var sizes []int
 	for _, s := range sizeClassSlotSize[:a.ClassCont] {
-		s := int(s) - sliceHdrLen
+		s := int(s) - recHdrLen
 		sizes = append(sizes, s-1, s, s+1)
 	}
 	for _, s := range []int{os.Getpagesize(), 10 * os.Getpagesize(), pageSize, 4000000} {
-		sizes = append(sizes, s-sliceHdrLen-1, s-sliceHdrLen, s-sliceHdrLen+1, s)
+		sizes = append(sizes, s-recHdrLen-1, s-recHdrLen, s-recHdrLen+1, s)
 	}
-	recs := make([]*[]byte, len(sizes))
+	recs := make([]*Rec, len(sizes))
 	for i, s := range sizes {
 		if recs[i] = a.Malloc(s); recs[i] == nil {
 			t.Fatal("Malloc failed for size", s)
 		}
-		fill(*recs[i], uint64(i))
+		fill(recs[i].Bytes(), uint64(i))
 	}
 	for i, s := range sizes {
-		check(t, *recs[i], uint64(i), s)
+		check(t, recs[i].Bytes(), uint64(i), s)
 		a.Free(recs[i])
 	}
 	if n := a.Allocs.Load(); n != 0 {
@@ -69,13 +69,13 @@ func TestParallel(t *testing.T) {
 		go func(g int) {
 			defer wg.Done()
 			rnd := rand.New(rand.NewSource(int64(g)))
-			recs := make([]*[]byte, 2000)
+			recs := make([]*Rec, 2000)
 			sizes := make([]int, len(recs))
 			for n := 0; n < 50000; n++ {
 				i := rnd.Intn(len(recs))
 				id := uint64(g)<<32 | uint64(i)
 				if recs[i] != nil {
-					if b := *recs[i]; len(b) != sizes[i] || binary.LittleEndian.Uint64(b) != id || b[len(b)-1] != byte(id) {
+					if b := recs[i].Bytes(); len(b) != sizes[i] || binary.LittleEndian.Uint64(b) != id || b[len(b)-1] != byte(id) {
 						t.Errorf("record %x got corrupt", id)
 						return
 					}
@@ -89,8 +89,8 @@ func TestParallel(t *testing.T) {
 					t.Error("Malloc failed")
 					return
 				}
-				binary.LittleEndian.PutUint64(*recs[i], id)
-				(*recs[i])[sizes[i]-1] = byte(id)
+				binary.LittleEndian.PutUint64(recs[i].Bytes(), id)
+				recs[i].Bytes()[sizes[i]-1] = byte(id)
 			}
 			for _, r := range recs {
 				if r != nil {
@@ -110,7 +110,7 @@ func TestDefrag(t *testing.T) {
 	const count = 60000
 	a := NewAllocator()
 	size := func(id int) int { return 900 + id%100 }
-	recs := make([]*[]byte, count)
+	recs := make([]*Rec, count)
 	rnd := rand.New(rand.NewSource(1))
 
 	for round := 0; round < 3; round++ {
@@ -119,7 +119,7 @@ func TestDefrag(t *testing.T) {
 				if recs[i] = a.Malloc(size(i)); recs[i] == nil {
 					t.Fatal("Malloc failed")
 				}
-				fill(*recs[i], uint64(i))
+				fill(recs[i].Bytes(), uint64(i))
 			}
 		}
 		left := count
@@ -133,8 +133,8 @@ func TestDefrag(t *testing.T) {
 
 		pages := a.SharedMmaps.Load()
 		var mu sync.Mutex // the classes are processed in parallel
-		moved := a.DefragAllImproved(func(o, n *[]byte) {
-			id := binary.LittleEndian.Uint64(*n)
+		moved := a.DefragAllImproved(func(o, n *Rec) {
+			id := binary.LittleEndian.Uint64(n.Bytes())
 			mu.Lock()
 			defer mu.Unlock()
 			if id >= count || recs[id] != o {
@@ -151,7 +151,7 @@ func TestDefrag(t *testing.T) {
 		}
 		for i, r := range recs {
 			if r != nil {
-				check(t, *r, uint64(i), size(i))
+				check(t, r.Bytes(), uint64(i), size(i))
 			}
 		}
 	}

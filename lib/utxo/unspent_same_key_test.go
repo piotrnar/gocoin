@@ -92,7 +92,7 @@ func TestPurgeUnspendable(t *testing.T) {
 					rec.Outs = []*UtxoTxOut{good, nil}
 				}
 				v := Serialize(rec, nil)
-				exp[rec.TxID] = string(*v)
+				exp[rec.TxID] = string(v.Bytes())
 				Memory_Free(v)
 			}
 		}
@@ -119,7 +119,7 @@ func TestDefrag(t *testing.T) {
 	for i := range ids {
 		rnd.Read(ids[i][:])
 		rec := Memory_Malloc(40)
-		copy(*rec, ids[i][:])
+		copy(rec.Bytes(), ids[i][:])
 		db.AddRecord(rec)
 	}
 	stays := func(i int) bool { return i%5 == 0 }
@@ -131,7 +131,7 @@ func TestDefrag(t *testing.T) {
 		if !db.index.replace(rec, nil) {
 			t.Fatal("record not removed")
 		}
-		db.dataSize.Add(-int64(len(*rec)))
+		db.dataSize.Add(-int64(rec.Len()))
 		Memory_Free(rec)
 	}
 
@@ -166,7 +166,7 @@ func TestDefrag(t *testing.T) {
 		t.Error("wrong number of records")
 	}
 	for i := range ids {
-		if rec := db.getRec(&ids[i]); (rec != nil) != stays(i) || rec != nil && [32]byte(*rec) != ids[i] {
+		if rec := db.getRec(&ids[i]); (rec != nil) != stays(i) || rec != nil && [32]byte(rec.Bytes()) != ids[i] {
 			t.Fatal("wrong record after defragmenting")
 		}
 	}

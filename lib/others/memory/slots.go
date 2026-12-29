@@ -1,6 +1,7 @@
 package memory
 
-// sizeClassSlotSize maps class index -> actual slot size in bytes
+// sizeClassSlotSize maps class index -> the biggest record (without its header) that fits in the slot.
+// With the header added, each of them must be a multiple of 8 bytes.
 var sizeClassSlotSize = []uint32{
-	/*50 slots up to 128KB*/ 72, 80, 96, 104, 112, 120, 128, 136, 152, 160, 184, 200, 216, 240, 264, 288, 312, 368, 432, 512, 624, 744, 840, 1016, 1216, 1392, 1600, 1872, 2104, 2464, 2896, 3272, 3992, 4992, 5728, 6808, 8040, 9336, 10536, 12736, 16032, 20088, 24336, 29928, 34832, 41520, 49656, 65112, 86960, 131040,
+	/*51 slots up to 128KB*/ 68, 76, 84, 100, 108, 116, 124, 132, 140, 156, 164, 188, 204, 220, 244, 268, 292, 316, 372, 436, 516, 628, 748, 844, 1020, 1220, 1396, 1604, 1876, 2108, 2468, 2900, 3276, 3996, 4996, 5732, 6812, 8044, 9340, 10540, 12740, 16036, 20092, 24340, 29932, 34836, 41524, 49660, 65116, 86964, 131044,
 }

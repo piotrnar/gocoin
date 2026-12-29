@@ -2,6 +2,7 @@ package utxo
 
 import (
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 )
 
 /*
@@ -108,8 +109,8 @@ func OneUtxoRecU(dat []byte, vout uint32, res *btc.TxOut) bool {
 // Serialize() returns UTXO-heap pointer to the freshly allocated serialized record.
 //
 //	rec - UTXO record to serialize
-//	use_buf - the data will be serialized into this memory. if nil, it will be allocated by Memory_Malloc().
-func SerializeU(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
+//	use_buf - the data will be serialized into this memory (see memory.RecInBuffer). if nil, it will be allocated by Memory_Malloc().
+func SerializeU(rec *UtxoRec, use_buf []byte) (res *memory.Rec) {
 	var le, of int
 	var any_out bool
 
@@ -135,22 +136,22 @@ func SerializeU(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
 	}
 
 	if use_buf == nil {
-		buf = Memory_Malloc(le)
+		res = Memory_Malloc(le)
 	} else {
-		x := use_buf[:le]
-		buf = &x
+		res = memory.RecInBuffer(use_buf, le)
 	}
-	copy((*buf)[:32], rec.TxID[:])
+	buf := res.Bytes()
+	copy(buf[:32], rec.TxID[:])
 	of = 32
 
-	of += btc.PutULe((*buf)[of:], uint64(rec.InBlock))
-	of += btc.PutULe((*buf)[of:], outcnt)
+	of += btc.PutULe(buf[of:], uint64(rec.InBlock))
+	of += btc.PutULe(buf[of:], outcnt)
 	for i, r := range rec.Outs {
 		if rec.Outs[i] != nil {
-			of += btc.PutULe((*buf)[of:], uint64(i))
-			of += btc.PutULe((*buf)[of:], r.Value)
-			of += btc.PutULe((*buf)[of:], uint64(len(r.PKScr)))
-			copy((*buf)[of:], r.PKScr)
+			of += btc.PutULe(buf[of:], uint64(i))
+			of += btc.PutULe(buf[of:], r.Value)
+			of += btc.PutULe(buf[of:], uint64(len(r.PKScr)))
+			copy(buf[of:], r.PKScr)
 			of += len(r.PKScr)
 		}
 	}

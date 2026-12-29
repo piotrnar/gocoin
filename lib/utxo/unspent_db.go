@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	DATA_SIZE_EXTRA_PER_RECORD = 24 // slice header
+	DATA_SIZE_EXTRA_PER_RECORD = memory.RecHeaderSize
 	minRecSize                 = 32 // each record starts with the full TxID
 )
 
@@ -36,16 +36,16 @@ var defaultMemory = sync.OnceValue(memory.NewAllocator)
 
 // Memory_Malloc allocates memory for a record. It must not come from Go's heap, as the
 // garbage collector does not see the references to the records (see recIndex).
-var Memory_Malloc = func(le int) *[]byte {
+var Memory_Malloc = func(le int) *memory.Rec {
 	return defaultMemory().Malloc(le)
 }
 
 // Memory_MallocMany allocates memory for many records at once
-var Memory_MallocMany = func(sizes []int, res []*[]byte) {
+var Memory_MallocMany = func(sizes []int, res []*memory.Rec) {
 	defaultMemory().MallocMany(sizes, res)
 }
 
-var Memory_Free = func(rec *[]byte) {
+var Memory_Free = func(rec *memory.Rec) {
 	defaultMemory().Free(rec)
 }
 
@@ -346,7 +346,7 @@ func (db *UnspentDB) load(fname string, abort *bool) (er error) {
 
 	if er != nil { // free the records that have been loaded so far
 		for i := 0; i < MapsCnt; i++ {
-			db.index.browse(i, func(v *[]byte) bool {
+			db.index.browse(i, func(v *memory.Rec) bool {
 				Memory_Free(v)
 				return true
 			})
@@ -361,7 +361,7 @@ func (db *UnspentDB) load(fname string, abort *bool) (er error) {
 func (db *UnspentDB) loadRecords(dat []byte, cnt int) {
 	var size int64
 	sizes := make([]int, cnt)
-	recs := make([]*[]byte, cnt)
+	recs := make([]*memory.Rec, cnt)
 	pos := 0
 	for i := range sizes {
 		le, n := btc.VLen(dat[pos:])
@@ -374,14 +374,14 @@ func (db *UnspentDB) loadRecords(dat []byte, cnt int) {
 	for i := range recs {
 		_, n := btc.VLen(dat[pos:])
 		pos += n
-		pos += copy(*recs[i], dat[pos:])
+		pos += copy(recs[i].Bytes(), dat[pos:])
 	}
 	db.dataSize.Add(size)
 
 	// The records are stored map by map, so do not lock the mutex for each of them
 	locked := -1
 	for _, rec := range recs {
-		if m := int((*rec)[0]); m != locked {
+		if m := int(rec.Bytes()[0]); m != locked {
 			if locked >= 0 {
 				db.MapMutex[locked].Unlock()
 			}
@@ -389,7 +389,7 @@ func (db *UnspentDB) loadRecords(dat []byte, cnt int) {
 			locked = m
 		}
 		if old := db.index.set(rec); old != nil { // the same transaction twice in the file
-			db.dataSize.Add(-int64(len(*old)))
+			db.dataSize.Add(-int64(old.Len()))
 			Memory_Free(old)
 		}
 	}
@@ -456,7 +456,7 @@ func (db *UnspentDB) save() {
 					break
 				}
 				db.MapMutex[i].RLock()
-				done := db.index.browse(i, func(v *[]byte) bool {
+				done := db.index.browse(i, func(v *memory.Rec) bool {
 					if c.buf == nil {
 						select {
 						case c.buf = <-buffers:
@@ -468,7 +468,7 @@ func (db *UnspentDB) save() {
 						}
 						c.buf = c.buf[:0]
 					}
-					c.buf = append(btc.AppendVlen(c.buf, uint64(len(*v))), *v...)
+					c.buf = append(btc.AppendVlen(c.buf, uint64(v.Len())), v.Bytes()...)
 					c.recs++
 					if len(c.buf) >= fileBufSize {
 						chunks <- c
@@ -638,14 +638,14 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 	if changes.UndoData != nil {
 		wg.Add(1)
 		go func() {
-			var tmp [0x100000]byte // static record for Serialize to serialize to
+			var tmp [0x100000 + memory.RecBufferExtra]byte // static record for Serialize to serialize to
 			bu := new(bytes.Buffer)
 			bu.Write(blhash)
 			if changes.UndoData != nil {
 				for _, xx := range changes.UndoData {
 					bin := Serialize(xx, tmp[:])
-					btc.WriteVlen(bu, uint64(len(*bin)))
-					bu.Write(*bin)
+					btc.WriteVlen(bu, uint64(bin.Len()))
+					bu.Write(bin.Bytes())
 				}
 			}
 			if !db.undo_dir_created { // (try to) create undo folder before writing the first file
@@ -688,8 +688,8 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 }
 
 // Relocate tells that the record has been moved to a different place in the memory.
-func (db *UnspentDB) Relocate(oldRec, newRec *[]byte) {
-	m := &db.MapMutex[(*oldRec)[0]]
+func (db *UnspentDB) Relocate(oldRec, newRec *memory.Rec) {
+	m := &db.MapMutex[oldRec.Bytes()[0]]
 	m.Lock()
 	db.index.replace(oldRec, newRec)
 	m.Unlock()
@@ -775,7 +775,7 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 			}
 			m.Unlock()
 			if v != nil {
-				db.dataSize.Add(-int64(len(*v)))
+				db.dataSize.Add(-int64(v.Len()))
 				Memory_Free(v)
 			}
 		}
@@ -797,7 +797,7 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 
 		v := db.getRec(&rec.TxID)
 		if v != nil {
-			oldrec := NewUtxoRec(*v)
+			oldrec := NewUtxoRec(v.Bytes())
 			for a := range rec.Outs {
 				if rec.Outs[a] == nil {
 					rec.Outs[a] = oldrec.Outs[a]
@@ -806,9 +806,9 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 		}
 		vn := Serialize(rec, nil)
 		db.setRec(vn)
-		db.dataSize.Add(int64(len(*vn)))
+		db.dataSize.Add(int64(vn.Len()))
 		if v != nil { // rec might have been pointing to its data, so do not free it any earlier
-			db.dataSize.Add(-int64(len(*v)))
+			db.dataSize.Add(-int64(v.Len()))
 			Memory_Free(v)
 		}
 	}
@@ -869,7 +869,7 @@ func (db *UnspentDB) Close() {
 }
 
 // getRec returns the record of the given transaction or nil if there is no such.
-func (db *UnspentDB) getRec(txid *[32]byte) (rec *[]byte) {
+func (db *UnspentDB) getRec(txid *[32]byte) (rec *memory.Rec) {
 	m := &db.MapMutex[txid[0]]
 	m.RLock()
 	rec = db.index.get(txid)
@@ -878,8 +878,8 @@ func (db *UnspentDB) getRec(txid *[32]byte) (rec *[]byte) {
 }
 
 // setRec puts the record in the index and returns the one that was there before (if any).
-func (db *UnspentDB) setRec(rec *[]byte) (old *[]byte) {
-	m := &db.MapMutex[(*rec)[0]]
+func (db *UnspentDB) setRec(rec *memory.Rec) (old *memory.Rec) {
+	m := &db.MapMutex[rec.Bytes()[0]]
 	m.Lock()
 	old = db.index.set(rec)
 	m.Unlock()
@@ -887,17 +887,17 @@ func (db *UnspentDB) setRec(rec *[]byte) (old *[]byte) {
 }
 
 // AddRecord stores a serialized record (allocated by Memory_Malloc), replacing any other one with the same TxID.
-func (db *UnspentDB) AddRecord(rec *[]byte) {
+func (db *UnspentDB) AddRecord(rec *memory.Rec) {
 	old := db.setRec(rec)
-	db.dataSize.Add(int64(len(*rec)))
+	db.dataSize.Add(int64(rec.Len()))
 	if old != nil {
-		db.dataSize.Add(-int64(len(*old)))
+		db.dataSize.Add(-int64(old.Len()))
 		Memory_Free(old)
 	}
 }
 
 // GetRecord returns the first found serialized record that has TxID starting with the given bytes.
-func (db *UnspentDB) GetRecord(key UtxoKeyType) (rec *[]byte) {
+func (db *UnspentDB) GetRecord(key UtxoKeyType) (rec *memory.Rec) {
 	db.MapMutex[key[0]].RLock()
 	rec = db.index.getByKey(&key)
 	db.MapMutex[key[0]].RUnlock()
@@ -906,9 +906,9 @@ func (db *UnspentDB) GetRecord(key UtxoKeyType) (rec *[]byte) {
 
 // BrowseMap calls cb for each (serialized) record from the given map. There are MapsCnt maps.
 // The map stays locked for writing in the meantime, so the function must not change the database.
-func (db *UnspentDB) BrowseMap(n int, cb func(rec *[]byte)) {
+func (db *UnspentDB) BrowseMap(n int, cb func(rec *memory.Rec)) {
 	db.MapMutex[n].RLock()
-	db.index.browse(n, func(rec *[]byte) bool {
+	db.index.browse(n, func(rec *memory.Rec) bool {
 		cb(rec)
 		return true
 	})
@@ -918,16 +918,16 @@ func (db *UnspentDB) BrowseMap(n int, cb func(rec *[]byte)) {
 // UpdateMap calls cb for each (serialized) record from the given map. The function returns either the same
 // record, or a new one (with the same TxID) to replace it, or nil to remove it. The old ones get freed.
 // Mind that the same record may be passed to the function twice.
-func (db *UnspentDB) UpdateMap(n int, cb func(rec *[]byte) *[]byte) {
-	var to_free []*[]byte
+func (db *UnspentDB) UpdateMap(n int, cb func(rec *memory.Rec) *memory.Rec) {
+	var to_free []*memory.Rec
 	var size int64
 	db.MapMutex[n].Lock()
-	db.index.update(n, func(old *[]byte) (rec *[]byte) {
+	db.index.update(n, func(old *memory.Rec) (rec *memory.Rec) {
 		if rec = cb(old); rec != old {
 			to_free = append(to_free, old)
-			size -= int64(len(*old))
+			size -= int64(old.Len())
 			if rec != nil {
-				size += int64(len(*rec))
+				size += int64(rec.Len())
 			}
 		}
 		return
@@ -952,7 +952,7 @@ func (db *UnspentDB) UnspentGet(po *btc.TxPrevOut) (res *btc.TxOut) {
 // Returns false if there is no such output.
 func (db *UnspentDB) UnspentGetTo(po *btc.TxPrevOut, res *btc.TxOut) bool {
 	v := db.getRec(&po.Hash)
-	return v != nil && OneUtxoRec(*v, po.Vout, res)
+	return v != nil && OneUtxoRec(v.Bytes(), po.Vout, res)
 }
 
 // TxPresent returns true if gived TXID is in UTXO.
@@ -966,12 +966,12 @@ func (db *UnspentDB) del(txid *[32]byte, outs []bool) {
 		return // no such txid in UTXO (just ignore delete request)
 	}
 	if db.CB.NotifyTxDel != nil {
-		db.CB.NotifyTxDel(NewUtxoRec(*v), outs)
+		db.CB.NotifyTxDel(NewUtxoRec(v.Bytes()), outs)
 	}
-	size_diff := -int64(len(*v))
-	vn := removeOuts(*v, outs)
+	size_diff := -int64(v.Len())
+	vn := removeOuts(v.Bytes(), outs)
 	if vn != nil {
-		size_diff += int64(len(*vn))
+		size_diff += int64(vn.Len())
 	}
 	m := &db.MapMutex[txid[0]]
 	m.Lock()
@@ -1056,8 +1056,8 @@ func (db *UnspentDB) UTXOStats() string {
 			defer wg.Done()
 			// Count in local variables, as sharing them between the goroutines is very slow
 			var cnt counters
-			db.BrowseMap(_i, func(v *[]byte) {
-				dat := *v
+			db.BrowseMap(_i, func(v *memory.Rec) {
+				dat := v.Bytes()
 				cnt.recs++
 				cnt.filesize += uint64(btc.VLenSize(uint64(len(dat))) + len(dat))
 
@@ -1145,8 +1145,8 @@ func (db *UnspentDB) PurgeUnspendable(all bool) {
 	db.abortWriting()
 
 	for _i := 0; _i < MapsCnt; _i++ {
-		db.UpdateMap(_i, func(v *[]byte) *[]byte {
-			rec := NewUtxoRecStatic(*v)
+		db.UpdateMap(_i, func(v *memory.Rec) *memory.Rec {
+			rec := NewUtxoRecStatic(v.Bytes())
 			var spendable_found bool
 			var record_removed uint64
 			for idx, r := range rec.Outs {

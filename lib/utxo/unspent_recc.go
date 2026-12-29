@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 	"github.com/piotrnar/gocoin/lib/script"
 )
 
@@ -122,7 +123,7 @@ func OneUtxoRecC(dat []byte, vout uint32, res *btc.TxOut) bool {
 	return false
 }
 
-func SerializeC(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
+func SerializeC(rec *UtxoRec, use_buf []byte) (res *memory.Rec) {
 	var le, of int
 	var any_out bool
 
@@ -169,26 +170,26 @@ func SerializeC(rec *UtxoRec, use_buf []byte) (buf *[]byte) {
 	}
 
 	if use_buf == nil {
-		buf = Memory_Malloc(le)
+		res = Memory_Malloc(le)
 	} else {
-		x := use_buf[:le]
-		buf = &x
+		res = memory.RecInBuffer(use_buf, le)
 	}
-	copy((*buf)[:32], rec.TxID[:])
+	buf := res.Bytes()
+	copy(buf[:32], rec.TxID[:])
 	of = 32
 
-	of += btc.PutULe((*buf)[of:], uint64(rec.InBlock))
-	of += btc.PutULe((*buf)[of:], outcnt)
+	of += btc.PutULe(buf[of:], uint64(rec.InBlock))
+	of += btc.PutULe(buf[of:], outcnt)
 	for i, r := range rec.Outs {
 		if rec.Outs[i] != nil {
-			of += btc.PutULe((*buf)[of:], uint64(i))
-			of += btc.PutULe((*buf)[of:], comp_val[i])
+			of += btc.PutULe(buf[of:], uint64(i))
+			of += btc.PutULe(buf[of:], comp_val[i])
 			if comp_scr[i] != nil {
-				copy((*buf)[of:], comp_scr[i])
+				copy(buf[of:], comp_scr[i])
 				of += len(comp_scr[i])
 			} else {
-				of += btc.PutULe((*buf)[of:], uint64(6+len(r.PKScr)))
-				copy((*buf)[of:], r.PKScr)
+				of += btc.PutULe(buf[of:], uint64(6+len(r.PKScr)))
+				copy(buf[of:], r.PKScr)
 				of += len(r.PKScr)
 			}
 		}

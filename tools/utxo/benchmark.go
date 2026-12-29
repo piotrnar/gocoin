@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/piotrnar/gocoin/lib/others/memory"
 	"github.com/piotrnar/gocoin/lib/others/memsize"
 	"github.com/piotrnar/gocoin/lib/others/sys"
 	"github.com/piotrnar/gocoin/lib/utxo"
@@ -35,8 +36,8 @@ func do_the_thing(db *utxo.UnspentDB, i int, tmp *uint32) {
 		}
 	)
 	var ttt uint32
-	db.BrowseMap(i, func(v *[]byte) {
-		utxo.NewUtxoRecOwn(*v, &sta_rec, &sta_cbs)
+	db.BrowseMap(i, func(v *memory.Rec) {
+		utxo.NewUtxoRecOwn(v.Bytes(), &sta_rec, &sta_cbs)
 		ttt += sta_rec.InBlock
 	})
 	atomic.AddUint32(tmp, ttt)
@@ -54,7 +55,7 @@ func utxo_benchmark(dir string) {
 
 	var cnt int
 	for i := 0; i < utxo.MapsCnt; i++ {
-		db.BrowseMap(i, func(*[]byte) { cnt++ })
+		db.BrowseMap(i, func(*memory.Rec) { cnt++ })
 	}
 	println(cnt, "UTXO records/txs loaded in", time.Since(sta).String())
 	al, sy := sys.MemUsed()
@@ -63,7 +64,7 @@ func utxo_benchmark(dir string) {
 	print("Going through the map...")
 	sta = time.Now()
 	for i := 0; i < utxo.MapsCnt; i++ {
-		db.BrowseMap(i, func(v *[]byte) {
+		db.BrowseMap(i, func(v *memory.Rec) {
 			if v != nil {
 				tmp++
 			}
@@ -76,8 +77,8 @@ func utxo_benchmark(dir string) {
 	tmp = 0
 	sta = time.Now()
 	for i := 0; i < utxo.MapsCnt; i++ {
-		db.BrowseMap(i, func(v *[]byte) {
-			tmp += binary.LittleEndian.Uint32(*v)
+		db.BrowseMap(i, func(v *memory.Rec) {
+			tmp += binary.LittleEndian.Uint32(v.Bytes())
 		})
 	}
 	println("\rGoing through the map for the slice done in", time.Since(sta).String(), tmp)
@@ -117,8 +118,8 @@ func utxo_benchmark(dir string) {
 	tmp = 0
 	sta = time.Now()
 	for i := 0; i < utxo.MapsCnt; i++ {
-		db.BrowseMap(i, func(v *[]byte) {
-			tmp += utxo.NewUtxoRecStatic(*v).InBlock
+		db.BrowseMap(i, func(v *memory.Rec) {
+			tmp += utxo.NewUtxoRecStatic(v.Bytes()).InBlock
 		})
 	}
 	println("\rDecoding all records in static mode done in", time.Since(sta).String(), tmp)
@@ -130,8 +131,8 @@ func utxo_benchmark(dir string) {
 		wg.Add(1)
 		go func(i int) {
 			var ttt uint32
-			db.BrowseMap(i, func(v *[]byte) {
-				ttt += utxo.NewUtxoRec(*v).InBlock
+			db.BrowseMap(i, func(v *memory.Rec) {
+				ttt += utxo.NewUtxoRec(v.Bytes()).InBlock
 			})
 			atomic.AddUint32(&tmp, ttt)
 			wg.Done()
@@ -144,8 +145,8 @@ func utxo_benchmark(dir string) {
 	tmp = 0
 	sta = time.Now()
 	for i := 0; i < utxo.MapsCnt; i++ {
-		db.BrowseMap(i, func(v *[]byte) {
-			tmp += utxo.NewUtxoRec(*v).InBlock
+		db.BrowseMap(i, func(v *memory.Rec) {
+			tmp += utxo.NewUtxoRec(v.Bytes()).InBlock
 		})
 	}
 	println("\rDecoding all records in dynamic mode done in", time.Since(sta).String(), tmp)

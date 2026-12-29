@@ -19,8 +19,8 @@ const (
 	pageAvail    = pageSize - headerSize
 	pageMask     = pageSize - 1
 	pageSize     = 1 << pageSizeLog
-	sliceHdrLen  = int(unsafe.Sizeof([]byte{}))
-	sizeIncrease = sliceHdrLen
+	recHdrLen    = RecHeaderSize
+	sizeIncrease = recHdrLen
 
 	// Each size class is split into this many independent ones (with their own mutex, pages
 	// and free slots), so the parallel tasks do not have to wait for each other so much.
@@ -30,6 +30,56 @@ const (
 	pageCacheLow  = 2 // refill trigger: launch goroutine when cache falls below this
 	pageCacheHigh = 5 // capacity of the channel / max cached pages
 )
+
+// Rec is a piece of memory given by the allocator. The data is stored just after this header.
+// It must never be copied, only used through the pointer.
+// The records are aligned to 8 bytes (4 on 32-bit systems), so their data is aligned only to 4.
+type Rec struct {
+	size uint32 // length of the data
+}
+
+// RecHeaderSize is how much memory each record takes, on top of its data
+const RecHeaderSize = int(unsafe.Sizeof(Rec{}))
+
+// Bytes returns the data of the record.
+func (r *Rec) Bytes() []byte {
+	return unsafe.Slice((*byte)(unsafe.Add(unsafe.Pointer(r), RecHeaderSize)), int(r.size))
+}
+
+// Len returns the length of the data.
+func (r *Rec) Len() int {
+	return int(r.size)
+}
+
+// isPrivate tells if the record has its own mmap. The biggest slots are also for the biggest
+// shared records, so the length is enough to know it (see also Extend).
+func (a *Allocator) isPrivate(r *Rec) bool {
+	return int(r.size)+recHdrLen > a.MaxSharedSize
+}
+
+// Extend makes the data as long as possible without allocating more memory.
+// The end of the data is then aligned to 8 bytes (4 on 32-bit systems).
+func (a *Allocator) Extend(r *Rec) {
+	if a.isPrivate(r) {
+		r.size = uint32(roundup(int(r.size)+recHdrLen, osPageSize) - recHdrLen)
+	} else {
+		pg := uintptr(unsafe.Pointer(r)) &^ uintptr(pageMask)
+		r.size = sizeClassSlotSize[(*page_header)(unsafe.Pointer(pg)).class] - uint32(recHdrLen)
+	}
+}
+
+// RecInBuffer makes a record of the given size inside buf, which must be at least RecBufferExtra bytes longer.
+// Such a record must not be freed nor extended.
+func RecInBuffer(buf []byte, size int) *Rec {
+	pad := int(-uintptr(unsafe.Pointer(unsafe.SliceData(buf))) & 3)
+	buf = buf[pad : pad+RecHeaderSize+size]
+	r := (*Rec)(unsafe.Pointer(unsafe.SliceData(buf)))
+	r.size = uint32(size)
+	return r
+}
+
+// RecBufferExtra is the room needed by RecInBuffer for the header and its alignment
+const RecBufferExtra = RecHeaderSize + 3
 
 type node struct {
 	prev, next             uintptr // *node - global free list (across all pages in class)
@@ -232,7 +282,7 @@ func (a *Allocator) pageCacheRefill() {
 }
 
 func init() {
-	// add the slice header to each slot size
+	// add the record header to each slot size
 	for i := range sizeClassSlotSize {
 		sizeClassSlotSize[i] += uint32(sizeIncrease)
 	}

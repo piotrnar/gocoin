@@ -8,20 +8,20 @@ import (
 	"github.com/piotrnar/gocoin/lib/others/memory"
 )
 
-func newTestRec(a *memory.Allocator, txid *[32]byte) *[]byte {
+func newTestRec(a *memory.Allocator, txid *[32]byte) *memory.Rec {
 	rec := a.Malloc(34 + int(txid[31]))
-	copy(*rec, txid[:])
+	copy(rec.Bytes(), txid[:])
 	return rec
 }
 
-func checkIndex(t *testing.T, x *recIndex, model map[[32]byte]*[]byte) {
+func checkIndex(t *testing.T, x *recIndex, model map[[32]byte]*memory.Rec) {
 	t.Helper()
 	var cnt, browsed int
 	for n := range x.tables {
 		cnt += x.count(n)
-		x.browse(n, func(rec *[]byte) bool {
+		x.browse(n, func(rec *memory.Rec) bool {
 			browsed++
-			if txid := [32]byte(*rec); model[txid] != rec || int(txid[0]) != n {
+			if txid := [32]byte(rec.Bytes()); model[txid] != rec || int(txid[0]) != n {
 				t.Fatal("unexpected record")
 			}
 			return true
@@ -43,7 +43,7 @@ func TestIndex(t *testing.T) {
 	rnd := rand.New(rand.NewSource(1))
 	a := memory.NewAllocator()
 	x := newRecIndex()
-	model := make(map[[32]byte]*[]byte)
+	model := make(map[[32]byte]*memory.Rec)
 	txids := make([][32]byte, 20000)
 	for i := range txids {
 		id := &txids[i]
@@ -109,8 +109,8 @@ func TestIndex(t *testing.T) {
 	}
 
 	// replace one third, remove one third and leave the rest
-	x.update(0, func(rec *[]byte) *[]byte {
-		txid := [32]byte(*rec)
+	x.update(0, func(rec *memory.Rec) *memory.Rec {
+		txid := [32]byte(rec.Bytes())
 		if txid[10]%3 == 0 {
 			return rec
 		}
@@ -125,8 +125,8 @@ func TestIndex(t *testing.T) {
 	})
 	checkIndex(t, x, model)
 
-	x.update(0, func(rec *[]byte) *[]byte {
-		delete(model, [32]byte(*rec))
+	x.update(0, func(rec *memory.Rec) *memory.Rec {
+		delete(model, [32]byte(rec.Bytes()))
 		a.Free(rec)
 		return nil
 	})
@@ -148,7 +148,7 @@ func TestIndexTables(t *testing.T) {
 		}
 
 		txid := make([][32]byte, cnt)
-		recs := make([]*[]byte, cnt)
+		recs := make([]*memory.Rec, cnt)
 		for i := range recs {
 			binary.LittleEndian.PutUint64(txid[i][:], rnd.Uint64())
 			recs[i] = newTestRec(a, &txid[i])

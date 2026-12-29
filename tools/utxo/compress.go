@@ -52,8 +52,8 @@ func one_map(i int) {
 		}
 	)
 
-	db.UpdateMap(i, func(v *[]byte) *[]byte {
-		utxo.NewUtxoRecOwn(*v, &rec, &sta_cbs)
+	db.UpdateMap(i, func(v *memory.Rec) *memory.Rec {
+		utxo.NewUtxoRecOwn(v.Bytes(), &rec, &sta_cbs)
 		if compress {
 			return utxo.SerializeC(&rec, nil)
 		}

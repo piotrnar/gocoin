@@ -46,7 +46,7 @@ var (
 func (ur *OneAllAddrInp) GetRec() (rec *utxo.UtxoRec, vout uint32) {
 	if v := common.BlockChain.Unspent.GetRecord(utxo.UtxoKeyType(ur[:utxo.UtxoIdxLen])); v != nil {
 		vout = binary.LittleEndian.Uint32(ur[utxo.UtxoIdxLen:])
-		rec = utxo.NewUtxoRec(*v)
+		rec = utxo.NewUtxoRec(v.Bytes())
 	}
 	return
 }

@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"reflect"
 	"unsafe"
 )
 
@@ -12,8 +11,7 @@ func (a *Allocator) unmap(p uintptr, size int) error {
 // uintptrFreePrivate handles freeing a large (private page) allocation.
 // No class mutex needed - only touches atomic counters and does unmap.
 func (a *Allocator) uintptrFreePrivate(p uintptr) error {
-	sh := (*reflect.SliceHeader)(unsafe.Pointer(p))
-	size := sh.Cap + sliceHdrLen
+	size := roundup(int((*Rec)(unsafe.Pointer(p)).size)+recHdrLen, osPageSize)
 	a.Bytes.Add(int64(-size))
 	a.PrivateMmaps.Add(-1)
 	return a.unmap(p, size)
@@ -116,7 +114,7 @@ func (a *Allocator) uintptrFreeShared(p uintptr) (unmapPage uintptr) {
 func (a *Allocator) uintptrFree(p uintptr) (err error) {
 	a.Allocs.Add(-1)
 
-	if sh := (*reflect.SliceHeader)(unsafe.Pointer(p)); sh.Cap+sliceHdrLen > a.MaxSharedSize {
+	if a.isPrivate((*Rec)(unsafe.Pointer(p))) {
 		return a.uintptrFreePrivate(p)
 	}
 
@@ -129,13 +127,13 @@ func (a *Allocator) uintptrFree(p uintptr) (err error) {
 }
 
 // Free deallocates memory (as in C.free).
-func (a *Allocator) Free(b *[]byte) {
+func (a *Allocator) Free(b *Rec) {
 	a.Allocs.Add(-1)
 
 	p := uintptr(unsafe.Pointer(b))
 
 	// Check if this is a private (large) allocation - no class mutex needed
-	if sh := (*reflect.SliceHeader)(unsafe.Pointer(p)); sh.Cap+sliceHdrLen > a.MaxSharedSize {
+	if a.isPrivate((*Rec)(unsafe.Pointer(p))) {
 		if er := a.uintptrFreePrivate(p); er != nil {
 			panic(er.Error())
 		}

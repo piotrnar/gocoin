@@ -24,7 +24,7 @@ func main() {
 	numClasses := flag.Int("classes", 33, "Number of desired size classes")
 	pageSizeLog := flag.Int("pagelog", 20, "Page size log2 (16=64KB, 20=1MB)")
 	headerSize := flag.Int("header", 32, "Page header size in bytes")
-	sliceHeader := flag.Int("slice", 24, "Slice header added to each record size")
+	sliceHeader := flag.Int("slice", 4, "Record header added to each record size")
 	maxSlot := flag.Int("maxslot", 0, "Maximum slot size including header (0 = auto)")
 	minFit := flag.Int("minfit", 2, "Minimum number of max-size slots that must fit in one page")
 	maxCandPerEndpoint := flag.Int("maxcand", 50, "Max candidates to try per endpoint")
@@ -71,7 +71,7 @@ func main() {
 	}
 	groups = filtered
 
-	fmt.Printf("Page size: %d (%dKB), Page avail: %d, Header: %d, Slice header: %d\n",
+	fmt.Printf("Page size: %d (%dKB), Page avail: %d, Header: %d, Record header: %d\n",
 		pageSize, pageSize/1024, pageAvail, *headerSize, *sliceHeader)
 	fmt.Printf("Max slot: %d (source: %d), Desired classes: %d, Workers: %d\n",
 		*maxSlot, *maxSlot-*sliceHeader, *numClasses, *numWorkers)
@@ -88,7 +88,7 @@ func main() {
 
 	wastePages, wasteMB := printStats(bestSlots, groups, pageAvail, pageSize)
 
-	fmt.Printf("\nGo sizeClassSlotSize (without +24 slice header):\n")
+	fmt.Printf("\nGo sizeClassSlotSize (without the record header):\n")
 	strs := make([]string, len(bestSlots))
 	for i, s := range bestSlots {
 		strs[i] = strconv.Itoa(s - *sliceHeader)
@@ -97,7 +97,7 @@ func main() {
 	_ = wastePages
 	fmt.Printf("/*%dMB-%d-%dMB*/ %s,\n", wasteMB, len(bestSlots), totalMB, strings.Join(strs, ", "))
 
-	fmt.Printf("\nGo sizeClassSlotSize (raw slot sizes including slice header):\n")
+	fmt.Printf("\nGo sizeClassSlotSize (raw slot sizes including the record header):\n")
 	strs2 := make([]string, len(bestSlots))
 	for i, s := range bestSlots {
 		strs2[i] = strconv.Itoa(s)

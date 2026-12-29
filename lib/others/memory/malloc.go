@@ -1,7 +1,7 @@
 package memory
 
 import (
-	"reflect"
+	"math"
 	"unsafe"
 )
 
@@ -76,7 +76,6 @@ func (a *Allocator) uintptrMallocPrivate(size int) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	(*reflect.SliceHeader)(unsafe.Pointer(p)).Cap = size - sliceHdrLen
 	return p, nil
 }
 
@@ -96,7 +95,6 @@ func (a *Allocator) uintptrMallocShared(class int) (r uintptr, err error) {
 		}
 		slotSize := int(sizeClassSlotSize[class])
 		ptr := p + headerSize + uintptr(header.brk-1)*uintptr(slotSize)
-		(*reflect.SliceHeader)(unsafe.Pointer(ptr)).Cap = int(slotSize) - sliceHdrLen
 		return ptr, nil
 	}
 
@@ -132,26 +130,27 @@ func (a *Allocator) uintptrMallocShared(class int) (r uintptr, err error) {
 	header.used++
 	header.free--
 	a.freeSlots[class]--
-	(*reflect.SliceHeader)(unsafe.Pointer(n)).Cap = int(sizeClassSlotSize[class]) - sliceHdrLen
 	return n, nil
 }
 
-// Malloc allocates size bytes and returns a byte slice.
-func (a *Allocator) Malloc(size int) (r *[]byte) {
+// Malloc allocates a record for size bytes of data. Returns nil if there is not enough memory.
+func (a *Allocator) Malloc(size int) (r *Rec) {
+	if uint64(size) > math.MaxUint32/2 {
+		return nil // would not fit in the header
+	}
 	alloc_cnt := a.Allocs.Add(1)
 
-	class := a.getSizeClass(size + sliceHdrLen)
+	class := a.getSizeClass(size + recHdrLen)
 
 	// Large allocation - no class mutex needed
 	if class < 0 {
-		p, err := a.uintptrMallocPrivate(size + sliceHdrLen)
+		p, err := a.uintptrMallocPrivate(size + recHdrLen)
 		if p == 0 || err != nil {
 			return nil
 		}
-		sh := (*reflect.SliceHeader)(unsafe.Pointer(p))
-		sh.Data = p + uintptr(sliceHdrLen)
-		sh.Len = size
-		return (*[]byte)(unsafe.Pointer(sh))
+		r = (*Rec)(unsafe.Pointer(p))
+		r.size = uint32(size)
+		return
 	}
 
 	// Small allocation - spread them between the sets
@@ -164,12 +163,12 @@ func (a *Allocator) Malloc(size int) (r *[]byte) {
 
 // MallocMany does the same as calling Malloc for each of the sizes, storing the results in res.
 // It is much faster when used by parallel tasks, as it locks each mutex only once.
-func (a *Allocator) MallocMany(sizes []int, res []*[]byte) {
+func (a *Allocator) MallocMany(sizes []int, res []*Rec) {
 	var first [256]int32 // for each class: index of its first size, plus one
 	next := make([]int32, len(sizes))
 	set := a.ClassCont * int(uint64(a.Allocs.Add(int64(len(sizes))))%classSets)
 	for i, size := range sizes {
-		if class := a.getSizeClass(size + sliceHdrLen); class >= 0 {
+		if class := a.getSizeClass(size + recHdrLen); class >= 0 {
 			next[i] = first[class+set]
 			first[class+set] = int32(i + 1)
 		} else {
@@ -190,7 +189,7 @@ func (a *Allocator) MallocMany(sizes []int, res []*[]byte) {
 
 // mallocShared allocates size bytes from the given class.
 // Must be called while holding classMu[class].
-func (a *Allocator) mallocShared(class, size int) *[]byte {
+func (a *Allocator) mallocShared(class, size int) *Rec {
 	if a.lists[class] == 0 && a.pages[class] == 0 {
 		// Need a new page - mmap is expensive but this path is infrequent
 		// (only when a class runs completely dry)
@@ -206,8 +205,7 @@ func (a *Allocator) mallocShared(class, size int) *[]byte {
 		return nil
 	}
 
-	sh := (*reflect.SliceHeader)(unsafe.Pointer(p))
-	sh.Data = p + uintptr(sliceHdrLen)
-	sh.Len = size
-	return (*[]byte)(unsafe.Pointer(sh))
+	r := (*Rec)(unsafe.Pointer(p))
+	r.size = uint32(size)
+	return r
 }

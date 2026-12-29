@@ -70,7 +70,7 @@ func (x *recIndex) find(txid *UtxoKeyType) (tab *recTable, tag uint64) {
 	return &x.tables[txid[0]][h>>56], h >> 30 & (1<<tagBits - 1)
 }
 
-func makeSlot(tag uint64, rec *[]byte) uint64 {
+func makeSlot(tag uint64, rec *memory.Rec) uint64 {
 	addr := uint64(uintptr(unsafe.Pointer(rec)))
 	if addr>>addrShift > addrMask || addr&(1<<addrShift-1) != 0 {
 		panic("UTXO record at unsupported address")
@@ -78,13 +78,13 @@ func makeSlot(tag uint64, rec *[]byte) uint64 {
 	return tag<<addrBits | addr>>addrShift
 }
 
-func slotRec(slot uint64) *[]byte {
+func slotRec(slot uint64) *memory.Rec {
 	addr := uintptr(slot&addrMask) << addrShift
-	return *(**[]byte)(unsafe.Pointer(&addr))
+	return *(**memory.Rec)(unsafe.Pointer(&addr))
 }
 
-func recKey(rec *[]byte) *UtxoKeyType {
-	return (*UtxoKeyType)((*rec)[:UtxoIdxLen])
+func recKey(rec *memory.Rec) *UtxoKeyType {
+	return (*UtxoKeyType)(rec.Bytes()[:UtxoIdxLen])
 }
 
 // first returns the slot where searching for the given tag starts.
@@ -135,17 +135,17 @@ func (t *recTable) remove(i int) {
 }
 
 // get returns the record with the given TxID or nil if there is no such.
-func (x *recIndex) get(txid *[32]byte) *[]byte {
+func (x *recIndex) get(txid *[32]byte) *memory.Rec {
 	t, tag := x.find((*UtxoKeyType)(txid[:]))
 	_, rec := t.get(tag, txid)
 	return rec
 }
 
-func (t *recTable) get(tag uint64, txid *[32]byte) (int, *[]byte) {
+func (t *recTable) get(tag uint64, txid *[32]byte) (int, *memory.Rec) {
 	if t.cnt != 0 {
 		for i := t.first(tag); t.slots[i] != 0; i = t.next(i) {
 			if t.slots[i]>>addrBits == tag {
-				if rec := slotRec(t.slots[i]); *(*[32]byte)(*rec) == *txid {
+				if rec := slotRec(t.slots[i]); *(*[32]byte)(rec.Bytes()) == *txid {
 					return i, rec
 				}
 			}
@@ -155,7 +155,7 @@ func (t *recTable) get(tag uint64, txid *[32]byte) (int, *[]byte) {
 }
 
 // getByKey returns the first found record that has TxID starting with the given bytes.
-func (x *recIndex) getByKey(key *UtxoKeyType) *[]byte {
+func (x *recIndex) getByKey(key *UtxoKeyType) *memory.Rec {
 	if t, tag := x.find(key); t.cnt != 0 {
 		for i := t.first(tag); t.slots[i] != 0; i = t.next(i) {
 			if t.slots[i]>>addrBits == tag {
@@ -169,11 +169,11 @@ func (x *recIndex) getByKey(key *UtxoKeyType) *[]byte {
 }
 
 // set stores the record. If there was another one with the same TxID, it gets replaced and returned.
-func (x *recIndex) set(rec *[]byte) (old *[]byte) {
+func (x *recIndex) set(rec *memory.Rec) (old *memory.Rec) {
 	var i int
 	t, tag := x.find(recKey(rec))
 	slot := makeSlot(tag, rec)
-	if i, old = t.get(tag, (*[32]byte)(*rec)); old != nil {
+	if i, old = t.get(tag, (*[32]byte)(rec.Bytes())); old != nil {
 		t.slots[i] = slot
 		return
 	}
@@ -187,7 +187,7 @@ func (x *recIndex) set(rec *[]byte) (old *[]byte) {
 
 // replace puts the new record (with the same TxID) in place of the old one, or just removes the old one if rec is nil.
 // Returns false if this very old record (not just any with this TxID) is not there.
-func (x *recIndex) replace(old, rec *[]byte) bool {
+func (x *recIndex) replace(old, rec *memory.Rec) bool {
 	t, tag := x.find(recKey(old))
 	i := t.position(makeSlot(tag, old))
 	if i < 0 {
@@ -228,38 +228,40 @@ func (x *recIndex) resize(t *recTable, records int) {
 	x.free(old)
 }
 
-// Each table is preceded by a word with its number, so it can be found when defragmenting the memory.
+// Each table is preceded by 4 bytes with its number, so it can be found when defragmenting the memory.
+// Together with the record's header it makes 8 bytes, so the slots are properly aligned.
+const tableHdr = 4
 
-func tableNumber(b *[]byte) int {
-	return int(*(*uint64)(unsafe.Pointer(&(*b)[0])))
+func tableNumber(b *memory.Rec) int {
+	return int(*(*uint32)(unsafe.Pointer(&b.Bytes()[0])))
 }
 
-func tableSlots(b *[]byte) []uint64 {
-	return unsafe.Slice((*uint64)(unsafe.Pointer(&(*b)[0])), len(*b)/8)[1:]
+func tableSlots(b *memory.Rec) []uint64 {
+	return unsafe.Slice((*uint64)(unsafe.Pointer(&b.Bytes()[tableHdr])), (b.Len()-tableHdr)/8)
 }
 
 func (x *recIndex) alloc(t *recTable, size int) []uint64 {
-	b := x.mem.Malloc(8 * (1 + size))
+	b := x.mem.Malloc(tableHdr + 8*size)
 	if b == nil {
 		panic("Not enough memory for the UTXO index")
 	}
-	*b = (*b)[:cap(*b)&^7] // the allocator rounds the size up, so use all of it
-	clear(*b)
-	*(*uint64)(unsafe.Pointer(&(*b)[0])) = uint64((uintptr(unsafe.Pointer(t)) - uintptr(unsafe.Pointer(&x.tables))) / unsafe.Sizeof(*t))
+	x.mem.Extend(b) // the allocator rounds the size up, so use all of it
+	clear(b.Bytes())
+	*(*uint32)(unsafe.Pointer(&b.Bytes()[0])) = uint32((uintptr(unsafe.Pointer(t)) - uintptr(unsafe.Pointer(&x.tables))) / unsafe.Sizeof(*t))
 	return tableSlots(b)
 }
 
 func (x *recIndex) free(slots []uint64) {
 	if len(slots) != 0 {
-		hdr := unsafe.Sizeof([]byte{}) + 8
-		x.mem.Free((*[]byte)(unsafe.Add(unsafe.Pointer(&slots[0]), -int(hdr))))
+		hdr := memory.RecHeaderSize + tableHdr
+		x.mem.Free((*memory.Rec)(unsafe.Add(unsafe.Pointer(&slots[0]), -hdr)))
 	}
 }
 
 // defrag gives back to the system the memory that was left unused after resizing the tables.
 // No other goroutine can be changing the index in the meantime. Returns the number of the moved tables.
 func (x *recIndex) defrag(mutex *[MapsCnt]paddedMutex) int {
-	return x.mem.DefragAllImproved(func(old, moved *[]byte) {
+	return x.mem.DefragAllImproved(func(old, moved *memory.Rec) {
 		n := tableNumber(old)
 		mutex[n/tablesPerMap].Lock()
 		x.tables[n/tablesPerMap][n%tablesPerMap].slots = tableSlots(moved)
@@ -276,7 +278,7 @@ func (x *recIndex) count(n int) (res int) {
 }
 
 // browse calls cb for each record in the given map, until it returns false.
-func (x *recIndex) browse(n int, cb func(rec *[]byte) bool) bool {
+func (x *recIndex) browse(n int, cb func(rec *memory.Rec) bool) bool {
 	for i := range x.tables[n] {
 		for _, slot := range x.tables[n][i].slots {
 			if slot != 0 && !cb(slotRec(slot)) {
@@ -289,7 +291,7 @@ func (x *recIndex) browse(n int, cb func(rec *[]byte) bool) bool {
 
 // update calls cb for each record in the given map. The function returns the same record, a new one
 // (with the same TxID) to replace it, or nil to remove it. It may get called twice for a record that stays.
-func (x *recIndex) update(n int, cb func(rec *[]byte) *[]byte) {
+func (x *recIndex) update(n int, cb func(rec *memory.Rec) *memory.Rec) {
 	for ti := range x.tables[n] {
 		t := &x.tables[n][ti]
 		for i := 0; i < len(t.slots); {

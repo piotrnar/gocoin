@@ -33,7 +33,7 @@ func newTestDB(dir string, cnt int) *UnspentDB {
 			le = fileBufRoom + rnd.Intn(3*fileBufSize)
 		}
 		rec := Memory_Malloc(le)
-		rnd.Read(*rec)
+		rnd.Read(rec.Bytes())
 		db.AddRecord(rec)
 	}
 	db.LastBlockHeight = 1234
@@ -54,8 +54,8 @@ func compareDBs(t *testing.T, a, b *UnspentDB) {
 		if a.index.count(i) != b.index.count(i) {
 			t.Fatal("records count mismatch in map", i)
 		}
-		a.BrowseMap(i, func(v *[]byte) {
-			if w := b.getRec((*[32]byte)(*v)); w == nil || !bytes.Equal(*v, *w) {
+		a.BrowseMap(i, func(v *memory.Rec) {
+			if w := b.getRec((*[32]byte)(v.Bytes())); w == nil || !bytes.Equal(v.Bytes(), w.Bytes()) {
 				t.Fatal("record mismatch in map", i)
 			}
 		})

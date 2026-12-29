@@ -17,10 +17,10 @@ type SizeGroup struct {
 
 func main() {
 	csvFile := flag.String("csv", "data_full.csv", "CSV file with size,count records")
-	slotsStr := flag.String("slots", "", "Comma-separated slot sizes (source values, without +24)")
+	slotsStr := flag.String("slots", "", "Comma-separated slot sizes (source values, without the record header)")
 	pageSizeLog := flag.Int("pagelog", 20, "Page size log2 (16=64KB, 20=1MB)")
 	headerSize := flag.Int("header", 32, "Page header size in bytes")
-	sliceHeader := flag.Int("slice", 24, "Slice header added to each record size")
+	sliceHeader := flag.Int("slice", 4, "Record header added to each record size")
 
 	flag.Parse()
 
@@ -75,7 +75,7 @@ func main() {
 	}
 
 	// Print results
-	fmt.Printf("Page size: %d (%dKB), Page avail: %d, Header: %d, Slice header: %d\n",
+	fmt.Printf("Page size: %d (%dKB), Page avail: %d, Header: %d, Record header: %d\n",
 		pageSize, pageSize/1024, pageAvail, *headerSize, *sliceHeader)
 	fmt.Printf("Classes: %d, MaxSharedSize: %d (source: %d)\n",
 		len(slots), maxShared, sourceSlots[len(sourceSlots)-1])

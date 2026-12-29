@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 	"github.com/piotrnar/gocoin/lib/script"
 )
 
@@ -96,17 +97,17 @@ var (
 )
 
 var (
-	NewUtxoRecOwn func([]byte, *UtxoRec, *NewUtxoOutAllocCbs)      = NewUtxoRecOwnU
-	OneUtxoRec    func([]byte, uint32, *btc.TxOut) bool            = OneUtxoRecU
-	Serialize     func(rec *UtxoRec, use_buf []byte) (buf *[]byte) = SerializeU
-	nextOut       func([]byte, int) (uint32, uint64, []byte, int)  = nextOutU
+	NewUtxoRecOwn func([]byte, *UtxoRec, *NewUtxoOutAllocCbs)          = NewUtxoRecOwnU
+	OneUtxoRec    func([]byte, uint32, *btc.TxOut) bool                = OneUtxoRecU
+	Serialize     func(rec *UtxoRec, use_buf []byte) (res *memory.Rec) = SerializeU
+	nextOut       func([]byte, int) (uint32, uint64, []byte, int)      = nextOutU
 )
 
 // removeOuts returns a copy of the given serialized record, but without the outputs marked
 // in outs (and without the unspendable ones, if they are to be purged).
 // It works on the serialized data, which is much faster than decoding and encoding it again.
 // Returns nil if there are no outputs left.
-func removeOuts(dat []byte, outs []bool) (res *[]byte) {
+func removeOuts(dat []byte, outs []bool) (res *memory.Rec) {
 	var chunks_buf [32][2]int
 	chunks := chunks_buf[:0] // parts of the record to be copied
 
@@ -136,7 +137,7 @@ func removeOuts(dat []byte, outs []bool) (res *[]byte) {
 	}
 
 	res = Memory_Malloc(le)
-	buf := (*res)[:0]
+	buf := res.Bytes()[:0]
 	for _, c := range chunks {
 		buf = append(buf, dat[c[0]:c[1]]...)
 	}

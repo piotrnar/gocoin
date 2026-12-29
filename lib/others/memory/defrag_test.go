@@ -6,16 +6,16 @@ import "testing"
 func TestDefragEmptyPages(t *testing.T) {
 	a := NewAllocator()
 	a.DefragFromPages, a.DefragToPages = 0, 0
-	recs := make([]*[]byte, 200000)
+	recs := make([]*Rec, 200000)
 	for i := range recs {
 		recs[i] = a.Malloc(100)
 	}
 	keep := recs[0]
-	(*keep)[99] = 77
+	keep.Bytes()[99] = 77
 	for _, r := range recs[1:] {
 		a.Free(r)
 	}
-	a.DefragAllImproved(func(old, moved *[]byte) {
+	a.DefragAllImproved(func(old, moved *Rec) {
 		if old != keep {
 			t.Error("moved a record that is not there")
 		}
@@ -24,7 +24,7 @@ func TestDefragEmptyPages(t *testing.T) {
 	if n := a.SharedMmaps.Load(); n != 1 {
 		t.Error("pages left:", n)
 	}
-	if len(*keep) != 100 || (*keep)[99] != 77 {
+	if keep.Len() != 100 || keep.Bytes()[99] != 77 {
 		t.Error("record damaged")
 	}
 	for i := range recs { // must still work after giving back all the pages

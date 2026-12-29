@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/piotrnar/gocoin/client/common"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
@@ -101,8 +102,8 @@ func build_maps(abort *atomic.Bool) (themaps [IDX_CNT]map[OneAddrIndex]*OneAllAd
 				if n >= utxo.MapsCnt {
 					break
 				}
-				db.BrowseMap(n, func(v *[]byte) {
-					for_each_out(decode(*v), add)
+				db.BrowseMap(n, func(v *memory.Rec) {
+					for_each_out(decode(v.Bytes()), add)
 				})
 				common.Set(&common.WalletProgress, max(1, 1000*ready.Add(1)/utxo.MapsCnt))
 			}
