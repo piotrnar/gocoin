@@ -18,6 +18,7 @@
 * Lib/Memory, Lib/Utxo: the UTXO records take about 2.1GB less memory (for the current mainnet), as the header of each one has only 4 bytes now (it was 24) and the slot sizes have been adjusted to it; the format of UTXO.db has not changed
 * Client: the UTXO memory gets defragmented also when over 1/16 of it (together with the index) is unused, not only every 5 minutes - during a fast chain sync, or a rebuild, gigabytes of unused memory could pile up in the meantime
 * Client/Wallet: the balances of all the addresses take about half of the memory (around 3.5GB less when "AllBalances.MinValue" is 0, for the current mainnet), as they are now kept in compact records outside of Go's heap; building them from the UTXO database takes a few seconds longer; the format of the saved balances has not changed
+* Lib/others/cgo/sipasec: building the client with the libsecp256k1 speedup no longer needs the GMP library
 
 1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now

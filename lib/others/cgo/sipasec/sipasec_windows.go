@@ -15,7 +15,7 @@ Please note that you will need the 64-bit compiler.
 After having MSYS2 and Mingw64 installed, you have to install dependency packages.
 Just execute the following command from within the "MSYS2 MSYS" shell:
 
- > pacman -S make autoconf automake libtool lzip gmp
+ > pacman -S make autoconf automake libtool lzip
 
 
 3. secp256k1
@@ -35,5 +35,5 @@ If everything went well, you should see "PASS" executing "go test" in this folde
 Then copy "gocoin/client/speedups/sipasec.go" to "gocoin/client/" to boost your client.
 */
 
-// #cgo LDFLAGS: -lsecp256k1 -lgmp
+// #cgo LDFLAGS: -lsecp256k1
 import "C"
