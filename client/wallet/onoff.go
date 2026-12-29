@@ -46,7 +46,7 @@ func LoadBalancesFromUtxo(abort *atomic.Bool) {
 
 	themaps := build_maps(abort)
 	if abort.Load() {
-		freeMaps(themaps)
+		freeMaps(themaps[0].mem, themaps)
 		return
 	}
 	defragMaps(themaps)
@@ -137,7 +137,9 @@ func Disable() {
 	old := allBalances
 	allBalances = [IDX_CNT]*addrMap{}
 	accessMutex.Unlock()
-	go freeMaps(old) // it takes a moment
+	if old[0] != nil {
+		go freeMaps(old[0].mem, old) // it takes a moment
+	}
 }
 
 const (

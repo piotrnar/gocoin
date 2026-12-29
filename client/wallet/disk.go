@@ -158,7 +158,7 @@ func load_map(dir string, idx int, mem *memory.Allocator, wg *sync.WaitGroup) {
 		}
 	}
 	if read_error != nil {
-		freeMaps([IDX_CNT]*addrMap{themap})
+		themap.free()
 		fmt.Println("ERROR:", f.Name(), "is corrupt:", read_error.Error())
 		return
 	}
@@ -244,7 +244,7 @@ func LoadBalances() (er error) {
 	for i := range allBalances {
 		if allBalances[i] == nil {
 			er = errors.New(IDX2SYMB[i] + " balances could not be restored from " + dir)
-			freeMaps(allBalances)
+			freeMaps(mem, allBalances)
 			allBalances = [IDX_CNT]*addrMap{}
 			return
 		}

@@ -121,12 +121,12 @@ func TestAddrMap(t *testing.T) {
 		t.Error("deleted something that is not there")
 	}
 	mem := maps[0].mem
-	freeMaps(maps)
-	if mem.Allocs.Load() != 0 {
+	freeMaps(mem, maps)
+	if mem.Allocs.Load() != 0 || mem.Bytes.Load() != 0 {
 		t.Error("memory not freed")
 	}
 	for _, m := range maps {
-		if m.index.Count() != 0 {
+		if m.index.Count() != 0 || m.index.Bytes() != 0 {
 			t.Error("index not freed")
 		}
 	}

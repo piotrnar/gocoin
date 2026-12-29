@@ -195,25 +195,26 @@ func (m *addrMap) count() int {
 	return m.index.Count() + len(m.big)
 }
 
-// freeMaps gives back the memory of the maps, which must not be used anymore.
-func freeMaps(maps [IDX_CNT]*addrMap) {
-	var mem *memory.Allocator
+// free gives back the memory of the index and lets the allocator reuse the records. The map must not be used anymore.
+func (m *addrMap) free() {
+	m.index.Browse(m.mem.Free)
+	m.index.Close()
+}
+
+// freeMaps gives back all the memory of the maps (some may be nil) and of their allocator.
+func freeMaps(mem *memory.Allocator, maps [IDX_CNT]*addrMap) {
 	var wg sync.WaitGroup
 	for _, m := range maps {
 		if m != nil {
-			mem = m.mem
 			wg.Add(1)
 			go func(m *addrMap) {
-				m.index.Browse(m.mem.Free)
-				m.index.Close()
+				m.free()
 				wg.Done()
 			}(m)
 		}
 	}
 	wg.Wait()
-	if mem != nil {
-		mem.Close()
-	}
+	mem.Close()
 }
 
 // defragMaps gives back to the system the memory left unused by the records and their indexes.

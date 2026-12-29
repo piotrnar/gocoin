@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,13 +14,46 @@ import (
 	"github.com/piotrnar/gocoin/lib/others/memory"
 )
 
+// useAllocator sets a new allocator for the time of the test. All its memory is given back at the end,
+// as otherwise 32-bit builds run out of the address space.
 func useAllocator(t *testing.T) *memory.Allocator {
 	m, mm, f, tt := Memory_Malloc, Memory_MallocMany, Memory_Free, UTXO_WRITING_TIME_TARGET
+	a := memory.NewAllocator()
+	var mu sync.Mutex
+	big := make(map[*memory.Rec]bool) // these are not covered by a.Close()
+	added := func(rec *memory.Rec) {
+		if rec.Len() > a.MaxSharedSize-memory.RecHeaderSize {
+			mu.Lock()
+			big[rec] = true
+			mu.Unlock()
+		}
+	}
+	Memory_Malloc = func(size int) *memory.Rec {
+		rec := a.Malloc(size)
+		added(rec)
+		return rec
+	}
+	Memory_MallocMany = func(sizes []int, res []*memory.Rec) {
+		a.MallocMany(sizes, res)
+		for _, rec := range res {
+			added(rec)
+		}
+	}
+	Memory_Free = func(rec *memory.Rec) {
+		if rec.Len() > a.MaxSharedSize-memory.RecHeaderSize {
+			mu.Lock()
+			delete(big, rec)
+			mu.Unlock()
+		}
+		a.Free(rec)
+	}
 	t.Cleanup(func() {
 		Memory_Malloc, Memory_MallocMany, Memory_Free, UTXO_WRITING_TIME_TARGET = m, mm, f, tt
+		for rec := range big {
+			a.Free(rec)
+		}
+		a.Close()
 	})
-	a := memory.NewAllocator()
-	Memory_Malloc, Memory_MallocMany, Memory_Free = a.Malloc, a.MallocMany, a.Free
 	return a
 }
 

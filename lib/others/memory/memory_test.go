@@ -184,8 +184,11 @@ func TestAllocatorForSizes(t *testing.T) {
 		t.Error("Resize does not keep to the slot")
 	}
 	a.Free(r)
-	a.Close()
 	if a.Allocs.Load() != 0 || a.PrivateMmaps.Load() != 0 {
 		t.Error("records left")
+	}
+	a.Close()
+	if a.SharedMmaps.Load() != 0 || a.Bytes.Load() != 0 {
+		t.Error("memory left:", a.SharedMmaps.Load(), a.Bytes.Load())
 	}
 }

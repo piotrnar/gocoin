@@ -79,9 +79,23 @@ func (a *Allocator) Resize(r *Rec, size int) bool {
 	return true
 }
 
-// Close gives the cached pages back to the system. Call it when the allocator is no longer needed, after freeing
-// all the records.
+// Close gives all the memory back to the system, except for the records bigger than MaxSharedSize, which have to
+// be freed before. Neither the allocator nor its records can be used anymore. Just freeing all the records is
+// not enough, as the pages stay reserved for the new ones.
 func (a *Allocator) Close() {
+	for class := range a.slotSize {
+		a.classMu[class].Lock()
+		for pg := a.firstPage[class]; pg != 0; {
+			next := (*page_header)(unsafe.Pointer(pg)).next
+			unmap(pg, pageSize)
+			a.Bytes.Add(-pageSize)
+			a.SharedMmaps.Add(-1)
+			pg = next
+		}
+		a.firstPage[class], a.lastPage[class], a.pageCount[class] = 0, 0, 0
+		a.lists[class], a.pages[class], a.freeSlots[class] = 0, 0, 0
+		a.classMu[class].Unlock()
+	}
 	for {
 		select {
 		case p := <-a.pageCache:

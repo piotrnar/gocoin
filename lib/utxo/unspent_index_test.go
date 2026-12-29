@@ -172,7 +172,6 @@ func TestIndexTables(t *testing.T) {
 			if (x.get(&txid[i]) != nil) != (i&15 == 0) {
 				t.Fatal("wrong record removed")
 			}
-			a.Free(recs[i])
 		}
 		var slots int
 		for n := range x.tables {
@@ -187,5 +186,10 @@ func TestIndexTables(t *testing.T) {
 		if x.mem.Allocs.Load() != 0 {
 			t.Error("tables not freed")
 		}
+		for _, rec := range recs { // not any earlier, as the index looks into the records
+			a.Free(rec)
+		}
+		x.mem.Close()
 	}
+	a.Close()
 }
