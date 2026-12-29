@@ -93,7 +93,7 @@ func (a *Allocator) uintptrMallocShared(class int) (r uintptr, err error) {
 		if int(header.brk) == int(a.cap[class]) {
 			a.pages[class] = 0
 		}
-		slotSize := int(sizeClassSlotSize[class])
+		slotSize := int(a.slotSize[class])
 		ptr := p + headerSize + uintptr(header.brk-1)*uintptr(slotSize)
 		return ptr, nil
 	}

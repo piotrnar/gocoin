@@ -64,7 +64,32 @@ func (a *Allocator) Extend(r *Rec) {
 		r.size = uint32(roundup(int(r.size)+recHdrLen, osPageSize) - recHdrLen)
 	} else {
 		pg := uintptr(unsafe.Pointer(r)) &^ uintptr(pageMask)
-		r.size = sizeClassSlotSize[(*page_header)(unsafe.Pointer(pg)).class] - uint32(recHdrLen)
+		r.size = a.slotSize[(*page_header)(unsafe.Pointer(pg)).class] - uint32(recHdrLen)
+	}
+}
+
+// Resize changes the length of the data, if the record would still belong to the same slot.
+// Otherwise it returns false, and then a new record is needed.
+func (a *Allocator) Resize(r *Rec, size int) bool {
+	class := a.getSizeClass(size + recHdrLen)
+	if class < 0 || class != a.getSizeClass(int(r.size)+recHdrLen) {
+		return false
+	}
+	r.size = uint32(size)
+	return true
+}
+
+// Close gives the cached pages back to the system. Call it when the allocator is no longer needed, after freeing
+// all the records.
+func (a *Allocator) Close() {
+	for {
+		select {
+		case p := <-a.pageCache:
+			a.Bytes.Add(-pageSize)
+			unmap(p, pageSize)
+		default:
+			return
+		}
 	}
 }
 
@@ -122,6 +147,7 @@ type Allocator struct {
 	SharedMmaps   atomic.Int64
 	MaxSharedSize int
 	ClassCont     int
+	slotSize      []uint32     // class index -> size of the slot, including the header (repeated classSets times)
 	classMu       []classMutex // per-class mutexes for Malloc/Free parallelism
 	cap           []uint32
 	lists         []uintptr // *node - free lists per size class
@@ -157,9 +183,9 @@ func (a *Allocator) getSizeClass(size int) int {
 }
 
 // getSlotSize returns the actual slot size for a size class index
-func getSlotSize(class int) uint32 {
-	if class >= 0 && class < len(sizeClassSlotSize) {
-		return sizeClassSlotSize[class]
+func (a *Allocator) getSlotSize(class int) uint32 {
+	if class >= 0 && class < len(a.slotSize) {
+		return a.slotSize[class]
 	}
 	return 0
 }
@@ -176,9 +202,9 @@ func (a *Allocator) GetInfo(verbose bool) string {
 	var pcnt, scnt, fcnt int
 	w := new(bytes.Buffer)
 	for class := 0; class < a.ClassCont; class++ {
-		siz := int(sizeClassSlotSize[class])
+		siz := int(a.slotSize[class])
 		var pages, free int
-		for i := class; i < len(sizeClassSlotSize); i += a.ClassCont {
+		for i := class; i < len(a.slotSize); i += a.ClassCont {
 			pages += int(a.pageCount[i])
 			free += int(a.freeSlots[i])
 		}
@@ -199,30 +225,46 @@ func (a *Allocator) GetInfo(verbose bool) string {
 	return w.String()
 }
 
-func NewAllocator() (a *Allocator) {
+// NewAllocator makes an allocator with the slot sizes optimized for UTXO records.
+func NewAllocator() *Allocator {
+	return newAllocator(sizeClassSlotSize)
+}
+
+// NewAllocatorForSizes makes an allocator optimized for the given (ascending) sizes of data. They get rounded up,
+// so together with the header each slot is a multiple of 8 bytes. Bigger data than the last size gets its own mmap.
+func NewAllocatorForSizes(sizes []int) *Allocator {
+	slots := make([]uint32, len(sizes))
+	for i, size := range sizes {
+		slots[i] = uint32(max(roundup(size+recHdrLen, 8), int(unsafe.Sizeof(node{}))))
+	}
+	return newAllocator(repeatSets(slots))
+}
+
+func newAllocator(slotSize []uint32) (a *Allocator) {
 	a = new(Allocator)
+	a.slotSize = slotSize
 	a.DefragFromPages, a.DefragToPages = minFreePagesFrom, minFreePagesTo
-	a.classMu = make([]classMutex, len(sizeClassSlotSize))
-	a.cap = make([]uint32, len(sizeClassSlotSize))
-	a.lists = make([]uintptr, len(sizeClassSlotSize))
-	a.pages = make([]uintptr, len(sizeClassSlotSize))
+	a.classMu = make([]classMutex, len(slotSize))
+	a.cap = make([]uint32, len(slotSize))
+	a.lists = make([]uintptr, len(slotSize))
+	a.pages = make([]uintptr, len(slotSize))
 
 	// Initialize defragmentation optimization fields
-	a.firstPage = make([]uintptr, len(sizeClassSlotSize))
-	a.lastPage = make([]uintptr, len(sizeClassSlotSize))
-	a.pageCount = make([]uint32, len(sizeClassSlotSize))
-	a.freeSlots = make([]uint32, len(sizeClassSlotSize))
+	a.firstPage = make([]uintptr, len(slotSize))
+	a.lastPage = make([]uintptr, len(slotSize))
+	a.pageCount = make([]uint32, len(slotSize))
+	a.freeSlots = make([]uint32, len(slotSize))
 
 	for i := range a.cap {
-		a.cap[i] = uint32(pageAvail) / sizeClassSlotSize[i]
+		a.cap[i] = uint32(pageAvail) / slotSize[i]
 	}
 
-	a.ClassCont = len(sizeClassSlotSize) / classSets
-	a.MaxSharedSize = int(sizeClassSlotSize[len(sizeClassSlotSize)-1])
+	a.ClassCont = len(slotSize) / classSets
+	a.MaxSharedSize = int(slotSize[len(slotSize)-1])
 	a.pageCache = make(chan uintptr, pageCacheHigh)
 	a.classIdx = make([]byte, a.MaxSharedSize+1)
 	for size := range a.classIdx {
-		for i, v := range sizeClassSlotSize {
+		for i, v := range slotSize {
 			if size <= int(v) {
 				a.classIdx[size] = byte(i)
 				break
@@ -286,11 +328,15 @@ func init() {
 	for i := range sizeClassSlotSize {
 		sizeClassSlotSize[i] += uint32(sizeIncrease)
 	}
-	one_set := sizeClassSlotSize
-	for i := 1; i < classSets; i++ {
-		sizeClassSlotSize = append(sizeClassSlotSize, one_set...)
+	sizeClassSlotSize = repeatSets(sizeClassSlotSize)
+}
+
+func repeatSets(one_set []uint32) (res []uint32) {
+	for i := 0; i < classSets; i++ {
+		res = append(res, one_set...)
 	}
-	if len(sizeClassSlotSize) > 255 {
+	if len(res) > 255 {
 		panic("Too many classes")
 	}
+	return
 }

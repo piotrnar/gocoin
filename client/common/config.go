@@ -532,6 +532,9 @@ func UpdateMemoryLimit() {
 		if BlockChain != nil && BlockChain.Unspent != nil {
 			utxo_bytes_used += int64(BlockChain.Unspent.IndexSize())
 		}
+		if WalletMemUsed != nil {
+			utxo_bytes_used += int64(WalletMemUsed())
+		}
 		new_limit := int64(CFG.Memory.MemoryLimitMB) << 20
 		if new_limit > utxo_bytes_used {
 			debug.SetMemoryLimit(new_limit - utxo_bytes_used)

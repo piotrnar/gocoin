@@ -388,6 +388,9 @@ func CurrentScriptFlags() uint32 {
 	return atomic.LoadUint32(&Last.ScriptFlags)
 }
 
+// WalletMemUsed returns the memory used by the wallet's balances, outside of Go's heap (set by the wallet package)
+var WalletMemUsed func() int
+
 // MemUsed returns the memory used by the UTXO records and their index, outside of Go's heap
 func MemUsed() (bts int, alcs int, mmaps int) {
 	if Memory != nil {

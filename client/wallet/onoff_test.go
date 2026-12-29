@@ -1,11 +1,9 @@
 package wallet
 
 import (
-	"bytes"
 	"encoding/binary"
 	"math/rand"
 	"reflect"
-	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -53,9 +51,7 @@ func TestLoadBalancesFromUtxo(t *testing.T) {
 
 	db := utxo.NewUnspentDb(&utxo.NewUnspentOpts{Rescan: true, VolatimeMode: true})
 	common.BlockChain = &chain.Chain{Unspent: db}
-	for i := range allBalances {
-		allBalances[i] = make(map[OneAddrIndex]*OneAllAddrBal)
-	}
+	allBalances = newTestMaps()
 	rnd := rand.New(rand.NewSource(1))
 	for i := 0; i < 30000; i++ {
 		rec := &utxo.UtxoRec{InBlock: uint32(i), Outs: make([]*utxo.UtxoTxOut, 1+rnd.Intn(5))}
@@ -72,7 +68,7 @@ func TestLoadBalancesFromUtxo(t *testing.T) {
 
 	var abort atomic.Bool
 	abort.Store(true)
-	allBalances = [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal{}
+	allBalances = [IDX_CNT]*addrMap{}
 	LoadBalancesFromUtxo(&abort)
 	if common.Get(&common.WalletON) || common.Get(&common.WalletProgress) != 0 || db.CB.NotifyTxAdd != nil {
 		t.Fatal("wallet enabled after an abort")
@@ -85,15 +81,13 @@ func TestLoadBalancesFromUtxo(t *testing.T) {
 	}
 	var maps int
 	for i := range expected {
-		for _, m := range []map[OneAddrIndex]*OneAllAddrBal{expected[i], allBalances[i]} {
-			for _, r := range m {
-				slices.SortFunc(r.unsp, func(a, b OneAllAddrInp) int { return bytes.Compare(a[:], b[:]) })
-				if r.unspMap != nil {
-					maps++
-				}
+		want, got := plain(expected[i]), plain(allBalances[i])
+		for _, b := range got {
+			if b.isMap {
+				maps++
 			}
 		}
-		if len(expected[i]) == 0 || !reflect.DeepEqual(expected[i], allBalances[i]) {
+		if len(want) == 0 || !reflect.DeepEqual(want, got) {
 			t.Error(IDX2SYMB[i], "balances are different")
 		}
 	}

@@ -110,7 +110,8 @@ func all_addrs(par string) {
 		vals[idx] += rec.Value
 		outs[idx] += uint64(rec.Count())
 		if sort_by_cnt && rec.Count() >= MIN_OUTS || !sort_by_cnt && rec.Value >= MIN_BTC {
-			best = append(best, OneWalletAddrs{Idx: idx, Key: k, rec: rec})
+			r := *rec // rec itself is only valid here
+			best = append(best, OneWalletAddrs{Idx: idx, Key: k, rec: &r})
 		}
 	})
 	for idx := range outs {

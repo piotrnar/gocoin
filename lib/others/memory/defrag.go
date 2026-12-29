@@ -25,7 +25,7 @@ func (a *Allocator) Trace(on bool) {
 // DefragGain returns how many bytes DefragAllImproved would give back to the system.
 // It is very quick, but (same as defragmenting) must not be called while the memory is being allocated or freed.
 func (a *Allocator) DefragGain() (bytes int64) {
-	for class := range sizeClassSlotSize {
+	for class := range a.slotSize {
 		if pages := int(a.freeSlots[class] / a.cap[class]); pages > a.DefragFromPages {
 			bytes += int64(pages-a.DefragToPages) * pageSize
 		}
@@ -43,7 +43,7 @@ func (a *Allocator) DefragAllImproved(relocate func(oldrec, newrec *Rec)) (cnt i
 	var totalBytes atomic.Int64
 	var totalMmaps atomic.Int64
 
-	for class := range sizeClassSlotSize {
+	for class := range a.slotSize {
 		cap := int(a.cap[class])
 
 		// Quick check using counters - O(1)
@@ -175,7 +175,7 @@ func (a *Allocator) defragClass(class int, relocate func(oldrec, newrec *Rec)) (
 	}
 
 	// Evacuate all pages
-	slotSize := uintptr(sizeClassSlotSize[class])
+	slotSize := uintptr(a.slotSize[class])
 	for idx, pg := range pagesToEvacuate {
 		slotAddr := pg + headerSize
 		for left := int((*page_header)(unsafe.Pointer(pg)).brk); left > 0; left-- {
@@ -255,7 +255,7 @@ func (a *Allocator) classMalloc(class int) (r uintptr, newPage bool, err error) 
 		if int(header.brk) == int(a.cap[class]) {
 			a.pages[class] = 0
 		}
-		slotSize := int(sizeClassSlotSize[class])
+		slotSize := int(a.slotSize[class])
 		ptr := p + headerSize + uintptr(header.brk-1)*uintptr(slotSize)
 		return ptr, newPage, nil
 	}
@@ -330,7 +330,7 @@ func (a *Allocator) classFree(class int, p uintptr) {
 
 // newSharedPageLocal creates a new shared page without updating shared counters.
 func (a *Allocator) newSharedPageLocal(class int) (uintptr, error) {
-	slotSize := getSlotSize(class)
+	slotSize := a.getSlotSize(class)
 	if slotSize == 0 {
 		panic(fmt.Sprintf("invalid size class: %d", class))
 	}

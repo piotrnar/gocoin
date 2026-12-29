@@ -143,6 +143,7 @@ func defrag_utxo() {
 		if defrag_needed() {
 			common.DefragUTXOMem()
 			common.BlockChain.Unspent.DefragIndex()
+			wallet.Defrag()
 			lastDefragDone = time.Now()
 		}
 		common.LockCfg()

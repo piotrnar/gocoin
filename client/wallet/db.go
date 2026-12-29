@@ -2,8 +2,8 @@ package wallet
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
-	"slices"
 	"sync"
 
 	"github.com/piotrnar/gocoin/client/common"
@@ -31,6 +31,8 @@ type OneAllAddrInp [utxo.UtxoIdxLen + 4]byte
 
 type OneAddrIndex uint64
 
+// OneAllAddrBal is the balance of one address. The outputs are either in unspMap or in unsp, which
+// usually points to a memory that is only valid until the balances change.
 type OneAllAddrBal struct {
 	unspMap map[OneAllAddrInp]struct{}
 	unsp    []OneAllAddrInp
@@ -38,9 +40,12 @@ type OneAllAddrBal struct {
 }
 
 var (
-	allBalances [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal
+	allBalances [IDX_CNT]*addrMap // all nil when the wallet is off
 	accessMutex sync.Mutex
 	useMapCnt   int
+
+	errNoAddress = errors.New("balance rec not found")
+	errNoOutput  = errors.New("unspent rec not found")
 )
 
 func (ur *OneAllAddrInp) GetRec() (rec *utxo.UtxoRec, vout uint32) {
@@ -96,81 +101,27 @@ func for_each_out(tx *utxo.UtxoRec, cb func(idx int, uidx OneAddrIndex, value ui
 	}
 }
 
-// add_out adds an unspent output to one of the allBalances maps.
-func add_out(themap map[OneAddrIndex]*OneAllAddrBal, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
-	rec := themap[uidx]
-	if rec == nil {
-		rec = &OneAllAddrBal{}
-		themap[uidx] = rec
-	}
-	rec.Value += value
-
-	if rec.unspMap == nil {
-		if len(rec.unsp) < useMapCnt-1 {
-			rec.unsp = append(rec.unsp, inp)
-			return
-		}
-		// Switch to using map
-		rec.unspMap = make(map[OneAllAddrInp]struct{}, 2*useMapCnt)
-		for _, v := range rec.unsp {
-			rec.unspMap[v] = struct{}{}
-		}
-		rec.unsp = nil
-	}
-	rec.unspMap[inp] = struct{}{}
-}
-
 func NewUTXO(tx *utxo.UtxoRec) {
 	for_each_out(tx, func(idx int, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
-		add_out(allBalances[idx], uidx, value, inp)
+		allBalances[idx].add(uidx, value, inp)
 	})
 }
 
 func all_del_utxos(tx *utxo.UtxoRec, outs []bool) {
-	var uidx OneAddrIndex
-	var rec *OneAllAddrBal
-	var i, idx int
 	var nr OneAllAddrInp
-	var ok bool
 	copy(nr[:utxo.UtxoIdxLen], tx.TxID[:]) //RecIdx
 	for vout, out := range tx.Outs {
 		if !outs[vout] || out == nil || out.Value < common.AllBalMinVal() {
 			continue
 		}
-		if idx, uidx = Script2Idx(out.PKScr); idx < 0 {
+		idx, uidx := Script2Idx(out.PKScr)
+		if idx < 0 {
 			continue
 		}
-		if rec, ok = allBalances[idx][uidx]; !ok {
-			fmt.Println("ERROR: balance rec not found for", btc.NewAddrFromPkScript(out.PKScr, common.CFG.Testnet).String(),
-				btc.NewUint256(tx.TxID[:]).String(), vout, btc.UintToBtc(out.Value))
-			continue
-		}
-
 		binary.LittleEndian.PutUint32(nr[utxo.UtxoIdxLen:], uint32(vout))
-
-		if rec.unspMap != nil {
-			if _, ok := rec.unspMap[nr]; !ok {
-				fmt.Println("ERROR: unspent rec not in map for", btc.NewAddrFromPkScript(out.PKScr, common.CFG.Testnet).String())
-				continue
-			}
-			delete(rec.unspMap, nr)
-			if len(rec.unspMap) == 0 {
-				delete(allBalances[idx], uidx)
-			} else {
-				rec.Value -= out.Value
-			}
-			continue
-		}
-
-		if i = slices.Index(rec.unsp, nr); i < 0 {
-			fmt.Println("ERROR: unspent rec not in list for", btc.NewAddrFromPkScript(out.PKScr, common.CFG.Testnet).String())
-			continue
-		}
-		if len(rec.unsp) == 1 {
-			delete(allBalances[idx], uidx)
-		} else {
-			rec.Value -= out.Value
-			rec.unsp = append(rec.unsp[:i], rec.unsp[i+1:]...)
+		if er := allBalances[idx].del(uidx, out.Value, nr); er != nil {
+			fmt.Println("ERROR:", er.Error(), "for", btc.NewAddrFromPkScript(out.PKScr, common.CFG.Testnet).String(),
+				btc.NewUint256(tx.TxID[:]).String(), vout, btc.UintToBtc(out.Value))
 		}
 	}
 }
@@ -239,7 +190,7 @@ func GetAllUnspent(aa *btc.BtcAddr) (thisbal utxo.AllUnspentTx) {
 	if aa.SegwitProg != nil {
 		if aa.SegwitProg.Version == 1 && len(aa.SegwitProg.Program) == 32 {
 			uidx = ourHash(aa.SegwitProg.Program)
-			rec = allBalances[IDX_P2TAP][uidx]
+			rec = allBalances[IDX_P2TAP].get(uidx)
 		} else {
 			if aa.SegwitProg.Version != 0 {
 				return
@@ -248,20 +199,20 @@ func GetAllUnspent(aa *btc.BtcAddr) (thisbal utxo.AllUnspentTx) {
 			case 20:
 				copy(aa.Hash160[:], aa.SegwitProg.Program)
 				uidx = ourHash(aa.Hash160[:])
-				rec = allBalances[IDX_P2WKH][uidx]
+				rec = allBalances[IDX_P2WKH].get(uidx)
 			case 32:
 				uidx = ourHash(aa.SegwitProg.Program)
-				rec = allBalances[IDX_P2WSH][uidx]
+				rec = allBalances[IDX_P2WSH].get(uidx)
 			default:
 				return
 			}
 		}
 	} else if aa.Version == btc.AddrVerPubkey(common.Testnet) {
 		uidx = ourHash(aa.Hash160[:])
-		rec = allBalances[IDX_P2KH][uidx]
+		rec = allBalances[IDX_P2KH].get(uidx)
 	} else if aa.Version == btc.AddrVerScript(common.Testnet) {
 		uidx = ourHash(aa.Hash160[:])
-		rec = allBalances[IDX_P2SH][uidx]
+		rec = allBalances[IDX_P2SH].get(uidx)
 	} else {
 		return
 	}
@@ -294,12 +245,13 @@ func GetAllUnspent(aa *btc.BtcAddr) (thisbal utxo.AllUnspentTx) {
 
 func browse(cb func(addr_type int, addr_hash OneAddrIndex, coins *OneAllAddrBal)) {
 	for idx := range allBalances {
-		for k, r := range allBalances[idx] {
+		allBalances[idx].browse(func(k OneAddrIndex, r *OneAllAddrBal) {
 			cb(idx, k, r)
-		}
+		})
 	}
 }
 
+// Browse calls cb for each address. The coins are only valid until it returns.
 func Browse(cb func(addr_type int, addr_hash OneAddrIndex, coins *OneAllAddrBal)) {
 	accessMutex.Lock()
 	browse(cb)
@@ -323,8 +275,9 @@ func PrintStat() {
 		}
 	})
 	for idx := range outs {
-		fmt.Println("AllBalances", IDX2SYMB[idx], ":", len(allBalances[idx]), "records,",
+		fmt.Println("AllBalances", IDX2SYMB[idx], ":", allBalances[idx].count(), "records,",
 			outs[idx], "outputs,", btc.UintToBtc(vals[idx]), "BTC,", maps[idx], "maps")
 	}
 	accessMutex.Unlock()
+	fmt.Println("Memory used:", memUsed()>>20, "MB")
 }

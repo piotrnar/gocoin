@@ -46,8 +46,10 @@ func LoadBalancesFromUtxo(abort *atomic.Bool) {
 
 	themaps := build_maps(abort)
 	if abort.Load() {
+		freeMaps(themaps)
 		return
 	}
+	defragMaps(themaps)
 
 	accessMutex.Lock()
 	allBalances = themaps
@@ -59,21 +61,22 @@ func LoadBalancesFromUtxo(abort *atomic.Bool) {
 
 // build_maps goes through the entire UTXO db. Several goroutines read the records,
 // while each of the maps is being filled by its own one, so the maps need no locking.
-func build_maps(abort *atomic.Bool) (themaps [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal) {
+func build_maps(abort *atomic.Bool) (themaps [IDX_CNT]*addrMap) {
 	var readers, writers sync.WaitGroup
 	var batches [IDX_CNT]chan []addrOut
 	var next, ready atomic.Uint32
 
 	szs := WalletAddrsCount[common.AllBalMinVal()] // if yet unknown, just continue with zero size maps
+	mem := newAddrAllocator()
 	for i := range batches {
 		batches[i] = make(chan []addrOut, 32)
 		writers.Add(1)
 		go func(i int) {
 			defer writers.Done()
-			themap := make(map[OneAddrIndex]*OneAllAddrBal, szs[i])
+			themap := newAddrMap(mem, szs[i])
 			for batch := range batches[i] {
 				for j := range batch {
-					add_out(themap, batch[j].key, batch[j].value, batch[j].inp)
+					themap.add(batch[j].key, batch[j].value, batch[j].inp)
 				}
 			}
 			themaps[i] = themap
@@ -131,8 +134,10 @@ func Disable() {
 	common.BlockChain.Unspent.CB.NotifyTxDel = nil
 	common.Set(&common.WalletON, false)
 	accessMutex.Lock()
-	allBalances = [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal{}
+	old := allBalances
+	allBalances = [IDX_CNT]*addrMap{}
 	accessMutex.Unlock()
+	go freeMaps(old) // it takes a moment
 }
 
 const (
@@ -146,7 +151,7 @@ var (
 func UpdateMapSizes() {
 	var tmp [IDX_CNT]int
 	for i := range tmp {
-		tmp[i] = len(allBalances[i])
+		tmp[i] = allBalances[i].count()
 	}
 	WalletAddrsCount[common.AllBalMinVal()] = tmp
 	buf := new(bytes.Buffer)

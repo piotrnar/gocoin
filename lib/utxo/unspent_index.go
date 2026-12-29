@@ -177,12 +177,17 @@ func (x *recIndex) set(rec *memory.Rec) (old *memory.Rec) {
 		t.slots[i] = slot
 		return
 	}
+	x.add(t, slot)
+	return
+}
+
+// add puts a new slot in the given table.
+func (x *recIndex) add(t *recTable, slot uint64) {
 	if (t.cnt+1)*maxLoadDen > len(t.slots)*maxLoadNum {
 		x.resize(t, max(t.cnt+1, x.expect))
 	}
 	t.put(slot)
 	t.cnt++
-	return
 }
 
 // replace puts the new record (with the same TxID) in place of the old one, or just removes the old one if rec is nil.

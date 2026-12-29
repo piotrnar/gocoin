@@ -156,3 +156,36 @@ func TestDefrag(t *testing.T) {
 		}
 	}
 }
+
+func TestAllocatorForSizes(t *testing.T) {
+	a := NewAllocatorForSizes([]int{10, 28, 40, 1000})
+	var recs []*Rec
+	for i := 0; i < 100000; i++ {
+		size := 1 + i%1100 // the biggest ones get their own mmaps
+		r := a.Malloc(size)
+		if r.Len() != size {
+			t.Fatal("wrong length", r.Len(), size)
+		}
+		b := r.Bytes()
+		b[0], b[size-1] = byte(size), byte(size)
+		recs = append(recs, r)
+		if i >= 5000 {
+			a.Free(recs[i-5000])
+		}
+	}
+	for _, r := range recs[len(recs)-5000:] {
+		if b := r.Bytes(); b[0] != byte(len(b)) || b[len(b)-1] != byte(len(b)) {
+			t.Fatal("data damaged")
+		}
+		a.Free(r)
+	}
+	r := a.Malloc(29)
+	if !a.Resize(r, 40) || r.Len() != 40 || a.Resize(r, 28) || a.Resize(r, 45) || r.Len() != 40 {
+		t.Error("Resize does not keep to the slot")
+	}
+	a.Free(r)
+	a.Close()
+	if a.Allocs.Load() != 0 || a.PrivateMmaps.Load() != 0 {
+		t.Error("records left")
+	}
+}

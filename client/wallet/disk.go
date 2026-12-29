@@ -11,6 +11,7 @@ import (
 
 	"github.com/piotrnar/gocoin/client/common"
 	"github.com/piotrnar/gocoin/lib/btc"
+	"github.com/piotrnar/gocoin/lib/others/memory"
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
@@ -24,10 +25,10 @@ const (
 	minSavedRecSize = 8 + 1 + 1 + len(OneAllAddrInp{})
 )
 
-// addrBalKV is a single record of one of the allBalances maps
+// addrBalKV is a single address from one of the allBalances maps
 type addrBalKV struct {
 	key OneAddrIndex
-	rec *OneAllAddrBal
+	rec OneAllAddrBal
 }
 
 var (
@@ -58,42 +59,50 @@ func (b *OneAllAddrBal) appendTo(buf []byte, key OneAddrIndex) []byte {
 	return buf
 }
 
-// newAddrBal reads a record (without its key). maxcnt is a sanity limit for the number of outputs.
-func newAddrBal(rd *bufio.Reader, maxcnt uint64) (*OneAllAddrBal, error) {
+type loadedKV struct {
+	loadedRec
+	key OneAddrIndex
+}
+
+// loadedRec is a record read from the disk - only one of rec and big is set.
+type loadedRec struct {
+	rec *memory.Rec
+	big *OneAllAddrBal
+}
+
+// read_rec reads a record. maxcnt is a sanity limit for the number of outputs.
+func read_rec(rd *bufio.Reader, mem *memory.Allocator, key OneAddrIndex, maxcnt uint64) (res loadedRec, er error) {
 	val, er := btc.ReadVarInt(rd)
 	if er != nil {
-		return nil, er
+		return
 	}
 	le, er := btc.ReadVarInt(rd)
 	if er != nil {
-		return nil, er
+		return
 	}
 	if le == 0 || le > maxcnt {
-		return nil, errors.New("incorrect number of outputs")
+		er = errors.New("incorrect number of outputs")
+		return
 	}
-	b := &OneAllAddrBal{Value: btc.DecompressAmount(val)}
+	val = btc.DecompressAmount(val)
 	if int(le) >= useMapCnt {
 		var k OneAllAddrInp
-		b.unspMap = make(map[OneAllAddrInp]struct{}, int(le))
+		res.big = &OneAllAddrBal{Value: val, unspMap: make(map[OneAllAddrInp]struct{}, int(le))}
 		for ; le > 0; le-- {
 			if _, er = io.ReadFull(rd, k[:]); er != nil {
-				return nil, er
+				return
 			}
-			b.unspMap[k] = struct{}{}
+			res.big.unspMap[k] = struct{}{}
 		}
-	} else {
-		b.unsp = make([]OneAllAddrInp, int(le))
-		for i := range b.unsp {
-			if _, er = io.ReadFull(rd, b.unsp[i][:]); er != nil {
-				return nil, er
-			}
-		}
+		return
 	}
-	return b, nil
+	res.rec = newRec(mem, key, val, int(le))
+	_, er = io.ReadFull(rd, res.rec.Bytes()[recOuts:])
+	return
 }
 
 // load_map leaves allBalances[idx] untouched, if the file is missing or not complete.
-func load_map(dir string, idx int, wg *sync.WaitGroup) {
+func load_map(dir string, idx int, mem *memory.Allocator, wg *sync.WaitGroup) {
 	defer wg.Done()
 
 	f, er := os.Open(dir + IDX2SYMB[idx])
@@ -116,19 +125,20 @@ func load_map(dir string, idx int, wg *sync.WaitGroup) {
 	maxouts := uint64(fi.Size()) / uint64(len(OneAllAddrInp{}))
 
 	// Decode the records in a separate goroutine, as adding them to a big map takes most of the time
-	batches := make(chan []addrBalKV, 16)
+	batches := make(chan []loadedKV, 16)
 	var read_error error // only valid after the channel is closed
 	go func() {
 		defer close(batches)
 		var key [8]byte
 		for cnt > 0 {
-			batch := make([]addrBalKV, min(cnt, diskBatchLen))
+			batch := make([]loadedKV, min(cnt, diskBatchLen))
 			for i := range batch {
-				if _, read_error = io.ReadFull(rd, key[:]); read_error != nil {
-					return
+				if _, read_error = io.ReadFull(rd, key[:]); read_error == nil {
+					batch[i].key = OneAddrIndex(binary.LittleEndian.Uint64(key[:]))
+					batch[i].loadedRec, read_error = read_rec(rd, mem, batch[i].key, maxouts)
 				}
-				batch[i].key = OneAddrIndex(binary.LittleEndian.Uint64(key[:]))
-				if batch[i].rec, read_error = newAddrBal(rd, maxouts); read_error != nil {
+				if read_error != nil {
+					batches <- batch[:i+1] // so what is allocated can be freed
 					return
 				}
 			}
@@ -137,20 +147,25 @@ func load_map(dir string, idx int, wg *sync.WaitGroup) {
 		}
 	}()
 
-	themap := make(map[OneAddrIndex]*OneAllAddrBal, total)
+	themap := newAddrMap(mem, total)
 	for batch := range batches {
 		for i := range batch {
-			themap[batch[i].key] = batch[i].rec
+			if batch[i].rec != nil {
+				themap.index.Add(batch[i].rec)
+			} else if batch[i].big != nil {
+				themap.big[batch[i].key] = batch[i].big
+			}
 		}
 	}
 	if read_error != nil {
+		freeMaps([IDX_CNT]*addrMap{themap})
 		fmt.Println("ERROR:", f.Name(), "is corrupt:", read_error.Error())
 		return
 	}
 	allBalances[idx] = themap
 }
 
-func save_map(fn string, tm map[OneAddrIndex]*OneAllAddrBal) (er error) {
+func save_map(fn string, tm *addrMap) (er error) {
 	f, er := os.Create(fn)
 	if er != nil {
 		return
@@ -160,7 +175,7 @@ func save_map(fn string, tm map[OneAddrIndex]*OneAllAddrBal) (er error) {
 			er = e
 		}
 	}()
-	if _, er = f.Write(btc.AppendVlen(nil, uint64(len(tm)))); er != nil {
+	if _, er = f.Write(btc.AppendVlen(nil, uint64(tm.count()))); er != nil {
 		return
 	}
 
@@ -194,12 +209,12 @@ func save_map(fn string, tm map[OneAddrIndex]*OneAllAddrBal) (er error) {
 	}
 
 	batch := make([]addrBalKV, 0, diskBatchLen)
-	for k, rec := range tm {
-		if batch = append(batch, addrBalKV{k, rec}); len(batch) == diskBatchLen {
+	tm.browse(func(k OneAddrIndex, rec *OneAllAddrBal) {
+		if batch = append(batch, addrBalKV{k, *rec}); len(batch) == diskBatchLen {
 			batches <- batch
 			batch = make([]addrBalKV, 0, diskBatchLen)
 		}
-	}
+	})
 	batches <- batch
 	close(batches)
 	workers.Wait()
@@ -219,15 +234,18 @@ func LoadBalances() (er error) {
 	dir += string(os.PathSeparator)
 
 	var wg sync.WaitGroup
+	mem := newAddrAllocator()
 	for i := range allBalances {
 		wg.Add(1)
-		go load_map(dir, i, &wg)
+		go load_map(dir, i, mem, &wg)
 	}
 	wg.Wait()
 
 	for i := range allBalances {
 		if allBalances[i] == nil {
 			er = errors.New(IDX2SYMB[i] + " balances could not be restored from " + dir)
+			freeMaps(allBalances)
+			allBalances = [IDX_CNT]*addrMap{}
 			return
 		}
 	}

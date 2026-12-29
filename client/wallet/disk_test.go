@@ -16,39 +16,37 @@ import (
 	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
-func randomBalances(cnt int) map[OneAddrIndex]*OneAllAddrBal {
+func randomBalances(cnt int) *addrMap {
 	rnd := rand.New(rand.NewSource(1))
-	res := make(map[OneAddrIndex]*OneAllAddrBal, cnt)
+	res := newAddrMap(newAddrAllocator(), cnt)
 	for i := 0; i < cnt; i++ {
-		rec := &OneAllAddrBal{Value: uint64(rnd.Int63n(21e14))}
 		outs := 1 + rnd.Intn(3)
 		if i%1000 == 0 {
 			outs = useMapCnt + rnd.Intn(300)
-			rec.unspMap = make(map[OneAllAddrInp]struct{})
 		}
+		key := OneAddrIndex(rnd.Uint64())
 		for ; outs > 0; outs-- {
 			var inp OneAllAddrInp
 			rnd.Read(inp[:])
-			if rec.unspMap != nil {
-				rec.unspMap[inp] = struct{}{}
-			} else {
-				rec.unsp = append(rec.unsp, inp)
-			}
+			res.add(key, uint64(rnd.Int63n(1e12)), inp)
 		}
-		res[OneAddrIndex(rnd.Uint64())] = rec
 	}
 	return res
 }
 
-func loadOne(dir string, idx int) map[OneAddrIndex]*OneAllAddrBal {
+func loadOne(dir string, idx int) *addrMap {
 	var wg sync.WaitGroup
 	allBalances[idx] = nil
 	wg.Add(1)
-	load_map(dir, idx, &wg)
+	mem := newAddrAllocator()
+	load_map(dir, idx, mem, &wg)
+	if allBalances[idx] == nil && mem.Allocs.Load() != 0 {
+		panic("memory not freed after an error")
+	}
 	return allBalances[idx]
 }
 
-func saveOne(t *testing.T, fn string, tm map[OneAddrIndex]*OneAllAddrBal) {
+func saveOne(t *testing.T, fn string, tm *addrMap) {
 	if er := save_map(fn, tm); er != nil {
 		t.Fatal(er)
 	}
@@ -66,7 +64,7 @@ func TestSaveLoad(t *testing.T) {
 	for _, cnt := range []int{0, 1, diskBatchLen - 1, diskBatchLen, diskBatchLen + 1, 100000} {
 		org := randomBalances(cnt)
 		saveOne(t, dir+IDX2SYMB[0], org)
-		if got := loadOne(dir, 0); got == nil || !reflect.DeepEqual(org, got) {
+		if got := loadOne(dir, 0); got == nil || !reflect.DeepEqual(plain(org), plain(got)) {
 			t.Error("loaded balances differ from the saved ones, count", cnt)
 		}
 	}
@@ -78,16 +76,16 @@ func TestLoadFileFormat(t *testing.T) {
 	org := randomBalances(5000)
 	buf := new(bytes.Buffer)
 	wr := bufio.NewWriter(buf)
-	btc.WriteVlen(wr, uint64(len(org)))
-	for k, rec := range org {
+	btc.WriteVlen(wr, uint64(org.count()))
+	org.browse(func(k OneAddrIndex, rec *OneAllAddrBal) {
 		binary.Write(wr, binary.LittleEndian, k)
 		btc.WriteVarInt(wr, btc.CompressAmount(rec.Value))
 		btc.WriteVarInt(wr, uint64(rec.Count()))
 		rec.Browse(func(inp *OneAllAddrInp) { wr.Write(inp[:]) })
-	}
+	})
 	wr.Flush()
 	os.WriteFile(dir+IDX2SYMB[0], buf.Bytes(), 0600)
-	if !reflect.DeepEqual(org, loadOne(dir, 0)) {
+	if !reflect.DeepEqual(plain(org), plain(loadOne(dir, 0))) {
 		t.Error("loaded balances differ from the original ones")
 	}
 }
@@ -110,7 +108,7 @@ func TestSaveLoadBalances(t *testing.T) {
 	common.Set(&common.WalletON, true)
 	LAST_SAVED_FNAME = ""
 
-	var org [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal
+	var org [IDX_CNT]*addrMap
 	for i := range org {
 		org[i] = randomBalances(1000 * (i + 1))
 	}
@@ -118,12 +116,12 @@ func TestSaveLoadBalances(t *testing.T) {
 	if er := SaveBalances(); er != nil {
 		t.Fatal(er)
 	}
-	allBalances = [IDX_CNT]map[OneAddrIndex]*OneAllAddrBal{}
+	allBalances = [IDX_CNT]*addrMap{}
 	if er := LoadBalances(); er != nil {
 		t.Fatal(er)
 	}
 	for i := range org {
-		if !reflect.DeepEqual(org[i], allBalances[i]) {
+		if !reflect.DeepEqual(plain(org[i]), plain(allBalances[i])) {
 			t.Error(IDX2SYMB[i], "differs after loading")
 		}
 	}
