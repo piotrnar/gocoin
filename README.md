@@ -30,7 +30,7 @@ Note that results may vary (even by 10-20%), depending on the luck of connecting
 
 * 64-bit architecture OS and Go compiler.
 * File system supporting files larger than 4GB.
-* At least 32GB of system RAM.
+* At least 24GB of system RAM (32GB if you want to track the balances of all addresses, by setting `AllBalances.MinValue` to 0).
 
 
 **wallet**:

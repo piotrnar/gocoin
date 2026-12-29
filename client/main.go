@@ -67,6 +67,11 @@ const (
 	// the node must fall (e.g. after a long network stall) for it to clear
 	// BlockChainSynchronized and get back into the chain-sync mode.
 	ResyncAfterBlocksBehind = 6 // around one hour worth of blocks
+
+	// The UTXO memory gets defragmented before DefragPeriod when it would give back
+	// more than one DefragMaxWaste'th of it, but at least DefragMinGain bytes.
+	DefragMaxWaste = 16
+	DefragMinGain  = 256 << 20
 )
 
 func reset_save_timer() {
@@ -122,9 +127,16 @@ func exit_now() {
 	usif.Exit_now.Set()
 }
 
+// defrag_needed tells if it is time to defragment the UTXO memory. When syncing the chain, the unused memory
+// grows by gigabytes within minutes, so do not wait for DefragPeriod if there is already a lot of it.
+func defrag_needed() bool {
+	return time.Since(lastDefragDone) > DefragPeriod ||
+		common.Memory.DefragGain() > max(DefragMinGain, common.Memory.Bytes.Load()/DefragMaxWaste)
+}
+
 func defrag_utxo() {
 	if common.Memory != nil {
-		if time.Since(lastDefragDone) > DefragPeriod {
+		if defrag_needed() {
 			common.DefragUTXOMem()
 			common.BlockChain.Unspent.DefragIndex()
 			lastDefragDone = time.Now()

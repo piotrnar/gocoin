@@ -22,6 +22,17 @@ func (a *Allocator) Trace(on bool) {
 	trace = on
 }
 
+// DefragGain returns how many bytes DefragAllImproved would give back to the system.
+// It is very quick, but (same as defragmenting) must not be called while the memory is being allocated or freed.
+func (a *Allocator) DefragGain() (bytes int64) {
+	for class := range sizeClassSlotSize {
+		if pages := int(a.freeSlots[class] / a.cap[class]); pages > a.DefragFromPages {
+			bytes += int64(pages-a.DefragToPages) * pageSize
+		}
+	}
+	return
+}
+
 // DefragAllImproved defragments all classes in parallel.
 // Each class has independent page lists and free lists, so they can be
 // defragmented concurrently. Only the shared counters (Bytes, Allocs,

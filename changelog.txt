@@ -16,6 +16,7 @@
 * Client/Net, Lib/chain: a peer can no longer make the node reject a valid block for good (and so get stuck behind the rest of the network) by sending a node of its merkle tree as if it was the block's only transaction; blocks that do not start with a coinbase transaction are now refused also if they are trusted
 * Client/Net: a peer sending made-up types of inventory, or versions of compact blocks, can no longer use up all the memory of the node (each value was stored forever, as a separate counter); it also cannot make the node write corrupt compact blocks to disk, nor flood the console with megabytes of hex data
 * Lib/Memory, Lib/Utxo: the UTXO records take about 2.1GB less memory (for the current mainnet), as the header of each one has only 4 bytes now (it was 24) and the slot sizes have been adjusted to it; the format of UTXO.db has not changed
+* Client: the UTXO memory gets defragmented also when over 1/16 of it is unused, not only every 5 minutes - during a fast chain sync, or a rebuild, gigabytes of unused memory could pile up in the meantime
 
 1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now
