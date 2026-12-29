@@ -709,6 +709,15 @@ func (db *UnspentDB) DefragIndex() {
 	db.indexDefragsTime += time.Since(sta)
 }
 
+// IndexDefragGain returns how many bytes DefragIndex would give back.
+// Only call it from the main thread
+func (db *UnspentDB) IndexDefragGain() int64 {
+	if db.WritingInProgress.Get() {
+		return 0
+	}
+	return db.index.mem.DefragGain()
+}
+
 // undoneFileName returns the name that the undo file of the last block gets after undoing this block.
 // UTXO.db on the disk may still be at this block (or above it), so if the node does not get closed properly, it will
 // have to undo it again after the restart. This is why the file must not be overwritten by the block that comes next.

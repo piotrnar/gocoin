@@ -130,8 +130,12 @@ func exit_now() {
 // defrag_needed tells if it is time to defragment the UTXO memory. When syncing the chain, the unused memory
 // grows by gigabytes within minutes, so do not wait for DefragPeriod if there is already a lot of it.
 func defrag_needed() bool {
-	return time.Since(lastDefragDone) > DefragPeriod ||
-		common.Memory.DefragGain() > max(DefragMinGain, common.Memory.Bytes.Load()/DefragMaxWaste)
+	if time.Since(lastDefragDone) > DefragPeriod {
+		return true
+	}
+	used, _, _ := common.MemUsed()
+	gain := common.Memory.DefragGain() + common.BlockChain.Unspent.IndexDefragGain()
+	return gain > max(DefragMinGain, int64(used)/DefragMaxWaste)
 }
 
 func defrag_utxo() {
