@@ -19,6 +19,7 @@
 * Client: the UTXO memory gets defragmented also when over 1/16 of it (together with the index) is unused, not only every 5 minutes - during a fast chain sync, or a rebuild, gigabytes of unused memory could pile up in the meantime
 * Client/Wallet: the balances of all the addresses take about half of the memory (around 3.5GB less when "AllBalances.MinValue" is 0, for the current mainnet), as they are now kept in compact records outside of Go's heap; building them from the UTXO database takes a few seconds longer; the format of the saved balances has not changed
 * Lib/others/cgo/sipasec: building the client with the libsecp256k1 speedup no longer needs the GMP library
+* Client/WebUI: on the Miners page, "What do the columns mean?" is shown only in the Table view (it explains the table's columns, but was also there under the chart), above the line about the next halving
 
 1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now

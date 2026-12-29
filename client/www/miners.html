@@ -224,6 +224,7 @@ function apply_miners_view() {
 	var chart = miners_view_chart.checked
 	miners_chart_div.style.display = (chart && miners_data_ready) ? 'block' : 'none'
 	minerstab.style.display = chart ? 'none' : 'table'
+	miners_tab_legend.style.display = chart ? 'none' : 'block'
 	//block_short_history_td.style.display = (!chart && miners_data_ready) ? 'table-cell' : 'none'
 	block_short_history_td.style.display = 'block'
 }
@@ -443,12 +444,12 @@ function chart_click(ev) {
 </table>
 </div>
 <div class="panel-foot" id="halving_tab">
+	<details id="miners_tab_legend" data-terms="vers,mhash,bfees,spb" style="margin-bottom:6px"><summary>What do the columns mean?</summary></details>
 	Next halving in about
 	<b id="next_halving_days">...</b> days
 	<span class="sep">·</span><b id="next_halving_weeks">...</b> weeks
 	<span class="sep">·</span><b id="next_halving_months">...</b> months
 	<span class="sep">·</span><b id="next_halving_years">...</b> years
-	<details data-terms="vers,mhash,bfees,spb" style="margin-top:6px"><summary>What do the columns mean?</summary></details>
 </div>
 </div>
 </div>
