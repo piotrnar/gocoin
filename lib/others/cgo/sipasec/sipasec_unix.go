@@ -6,11 +6,11 @@ package sipasec
 /*
 To build and install secp256k1 lib on Debian Linux system, execute the following steps:
 
- * sudo apt-get install gcc autoconf libtool make
- * git clone https://github.com/bitcoin/bitcoin.git
- * cd bitcoin/src/secp256k1/
+ * sudo apt-get install gcc automake autoconf libtool make git
+ * git clone -b v0.8.0 https://github.com/bitcoin-core/secp256k1.git
+ * cd secp256k1/
  * ./autogen.sh
- * ./configure --enable-module-schnorrsig --enable-experimental
+ * ./configure
  * make
  * sudo make install
 

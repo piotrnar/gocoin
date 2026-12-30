@@ -22,11 +22,11 @@ Just execute the following command from within the "MSYS2 MSYS" shell:
 Now use "MSYS2 UCRT64" shell and execute:
 
  > cd ~
- > git clone https://github.com/bitcoin/bitcoin.git
- > cd bitcoin/src/secp256k1/
+ > git clone -b v0.8.0 https://github.com/bitcoin-core/secp256k1.git
+ > cd secp256k1/
  > ./autogen.sh
- > ./configure
- > make --enable-shared  # <- this will also build the DLL that can be used with sipadll
+ > ./configure --enable-shared  # <- this will also build the DLL that can be used with sipadll
+ > make
  > make install
 
 
