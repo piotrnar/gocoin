@@ -62,5 +62,76 @@ func TestSubmitBlockResult(t *testing.T) {
 		}
 		bl, _ := btc.NewBlock(make([]byte, 81))
 		delReceivedBlock(bl.Hash)
+
+	}
+}
+
+func TestRpcHandlerInvalidParams(t *testing.T) {
+	old := common.CFG.RPC
+	oldBlock := currently_worked_block
+	defer func() {
+		common.CFG.RPC = old
+		currently_worked_block = oldBlock
+	}()
+	common.CFG.RPC.Username, common.CFG.RPC.Password = "user", "pass"
+
+	call := func(body string) RpcResponse {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.SetBasicAuth("user", "pass")
+		w := httptest.NewRecorder()
+		my_handler(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("HTTP %d for %s", w.Code, body)
+		}
+		var resp RpcResponse
+		if er := json.Unmarshal(w.Body.Bytes(), &resp); er != nil {
+			t.Fatalf("bad JSON %q for %s: %v", w.Body.String(), body, er)
+		}
+		if resp.Id != "abc" {
+			t.Fatalf("wrong id %v for %s", resp.Id, body)
+		}
+		return resp
+	}
+	assertInvalidParams := func(body string) {
+		resp := call(body)
+		rpcErr, ok := resp.Error.(map[string]interface{})
+		if !ok || rpcErr["code"] != float64(-32602) {
+			t.Errorf("expected -32602 for %s, got %v", body, resp.Error)
+		}
+	}
+
+	// Non-string params used to panic on the unchecked uu[0].(string) assertions.
+	for _, body := range []string{
+		`{"method":"validateaddress","params":[123],"id":"abc"}`,
+		`{"method":"validateaddress","params":[{}],"id":"abc"}`,
+		`{"method":"validateaddress","params":[],"id":"abc"}`,
+		`{"method":"validateaddress","params":"1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa","id":"abc"}`,
+		`{"method":"getwork","params":[42],"id":"abc"}`,
+		`{"method":"getwork","params":[{"a":1}],"id":"abc"}`,
+	} {
+		assertInvalidParams(body)
+	}
+
+	// A valid string param still returns a normal result.
+	resp := call(`{"method":"validateaddress","params":["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"],"id":"abc"}`)
+	if resp.Error != nil || resp.Result == nil {
+		t.Errorf("expected a valid address response, got %+v", resp)
+	}
+
+	// getwork with no block in progress used to return an empty body.
+	currently_worked_block = nil
+	assertInvalidParams(`{"method":"getwork","params":["00000001"],"id":"abc"}`)
+
+	// Malformed or too-short hex data used to panic in hex.DecodeString, swap32 or d[:80].
+	currently_worked_block = new(btc.Block)
+	for _, body := range []string{
+		`{"method":"getwork","params":["zzzz"],"id":"abc"}`,
+		`{"method":"getwork","params":["aabb"],"id":"abc"}`,
+		`{"method":"getwork","params":["0000"],"id":"abc"}`,
+	} {
+		assertInvalidParams(body)
+	}
+	if currently_worked_block == nil {
+		t.Error("currently_worked_block should stay set on invalid data")
 	}
 }
