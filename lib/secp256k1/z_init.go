@@ -6,9 +6,7 @@ This file is normally not used, as the data it would pre-compute is embedded
 into the source code, for fast library initialization.
 
 If you prefer to use this file (e.g. to have a smaller executabe), remove the
-"build ignore" directive above and delete the two source files:
-  1) z_consts_5x52.go
-  2) z_consts_10x26.go
+"build ignore" directive above and delete the source file z_consts_5x52.go
 */
 
 package secp256k1
@@ -108,15 +106,6 @@ func ecmult_start() {
 	}
 
 	fmt.Println("start done in", time.Now().Sub(sta).String())
-}
-
-func fe2str_26(f *Field) (s string) {
-	s = fmt.Sprintf("Field{[10]uint32{0x%08x", f.n[0])
-	for i := 1; i < len(f.n); i++ {
-		s += fmt.Sprintf(", 0x%08x", f.n[i])
-	}
-	s += "}}"
-	return
 }
 
 func fe2str(f *Field) (s string) {

@@ -1,3 +1,7 @@
+1.12.4:
+* Lib/secp256k1: verifying signatures (ECDSA, Schnorr and taproot commitments) with the native Go code takes up to 20% less time on 64-bit platforms - clients built with the libsecp256k1 speedup are not affected
+* Lib/secp256k1: the separate implementation for 32-bit platforms (10x26) has been removed and they use the same code as the 64-bit ones now (5x52) - signing gets about 10% slower there, verifying signatures a bit faster; it also fixes the 32-bit code giving a wrong result for some field elements just below a multiple of 2^256, which was practically impossible to happen by chance, but could make a valid signature or public key look invalid (or the other way around)
+
 1.12.3 - 2026-12-30:
 * Lib/Utxo: new index of the UTXO records, made of small hash tables kept outside of Go's heap, instead of 256 Go maps - it takes about 10 bytes per transaction (it was between 20 and 40, plus the extra memory that the garbage collector needs for it), the garbage collector no longer has to go through it, and looking up the records is a bit faster; the format of UTXO.db has not changed
 * Lib/Utxo, Lib/chain: transactions having the same first 64 bits of their IDs are no longer mixed up in the UTXO database - someone could make such a pair on purpose and, after getting both of them mined, make the node refuse a valid block

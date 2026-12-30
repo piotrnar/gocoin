@@ -1,6 +1,3 @@
-//go:build amd64 || arm64 || arm64be || ppc64 || ppc64le || mips64 || mips64le || s390x || sparc64
-// +build amd64 arm64 arm64be ppc64 ppc64le mips64 mips64le s390x sparc64
-
 package secp256k1
 
 import (
@@ -161,6 +158,42 @@ func (a *Field) Negate(r *Field, m uint64) {
 	r.n[2] = 0xFFFFFFFFFFFFF*2*(m+1) - a.n[2]
 	r.n[3] = 0xFFFFFFFFFFFFF*2*(m+1) - a.n[3]
 	r.n[4] = 0x0FFFFFFFFFFFF*2*(m+1) - a.n[4]
+}
+
+// half divides r by 2 (mod P), without normalizing it. The magnitude changes from m to m/2+1.
+func (r *Field) half() {
+	// if the value is odd, add P to it first
+	mask := -(r.n[0] & 1) >> 12
+	t0 := r.n[0] + (mask & 0xFFFFEFFFFFC2F)
+	t1 := r.n[1] + mask
+	t2 := r.n[2] + mask
+	t3 := r.n[3] + mask
+	t4 := r.n[4] + (mask >> 4)
+
+	r.n[0] = (t0 >> 1) + ((t1 & 1) << 51)
+	r.n[1] = (t1 >> 1) + ((t2 & 1) << 51)
+	r.n[2] = (t2 >> 1) + ((t3 & 1) << 51)
+	r.n[3] = (t3 >> 1) + ((t4 & 1) << 51)
+	r.n[4] = t4 >> 1
+}
+
+// is_zero_raw returns true if a equals 0 (mod P). Contrary to IsZero, it does not need a normalized value.
+func (a *Field) is_zero_raw() bool {
+	// After folding the bits above 2^256, the only possible representations of zero are 0 and P
+	t0 := a.n[0] + (a.n[4]>>48)*0x1000003D1
+	z0 := t0 & 0xFFFFFFFFFFFFF
+	if z0 != 0 && z0 != 0xFFFFEFFFFFC2F {
+		return false
+	}
+
+	t1 := a.n[1] + (t0 >> 52)
+	t2 := a.n[2] + (t1 >> 52)
+	t3 := a.n[3] + (t2 >> 52)
+	t4 := (a.n[4] & 0x0FFFFFFFFFFFF) + (t3 >> 52)
+	if z0 == 0 {
+		return ((t1|t2|t3)&0xFFFFFFFFFFFFF)|t4 == 0
+	}
+	return t1&t2&t3&0xFFFFFFFFFFFFF == 0xFFFFFFFFFFFFF && t4 == 0x0FFFFFFFFFFFF
 }
 
 func (a *Field) Mul(r, b *Field) {

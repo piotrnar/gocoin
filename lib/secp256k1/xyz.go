@@ -87,18 +87,6 @@ func (a *XYZ) Equals(b *XYZ) bool {
 }
 
 
-func (a *XYZ) precomp(w int) (pre []XYZ) {
-	var d XYZ
-	pre = make([]XYZ, (1 << (uint(w)-2)))
-	pre[0] = *a;
-	pre[0].Double(&d)
-	for i:=1 ; i<len(pre); i++ {
-		d.Add(&pre[i], &pre[i-1])
-	}
-	return
-}
-
-
 // nat_bits returns cnt bits (cnt must be smaller than the word size)
 // of the absolute value x, starting from the bit number pos.
 func nat_bits(x []big.Word, pos, cnt uint) (res uint) {
@@ -151,94 +139,6 @@ func ecmult_wnaf(wnaf []int, a *Number, w uint) (ret int) {
 	return
 }
 
-// r = na*a + ng*G
-func (a *XYZ) ECmult(r *XYZ, na, ng *Number) {
-	var na_1, na_lam, ng_1, ng_128 Number
-
-	// split na into na_1 and na_lam (where na = na_1 + na_lam*lambda, and na_1 and na_lam are ~128 bit)
-	na.split_exp(&na_1, &na_lam)
-
-	// split ng into ng_1 and ng_128 (where gn = gn_1 + gn_128*2^128, and gn_1 and gn_128 are ~128 bit)
-	ng.split(&ng_1, &ng_128, 128)
-
-	// build wnaf representation for na_1, na_lam, ng_1, ng_128
-	var wnaf_na_1, wnaf_na_lam, wnaf_ng_1, wnaf_ng_128 [129]int
-	bits_na_1 := ecmult_wnaf(wnaf_na_1[:], &na_1, WINDOW_A)
-	bits_na_lam := ecmult_wnaf(wnaf_na_lam[:], &na_lam, WINDOW_A)
-	bits_ng_1 := ecmult_wnaf(wnaf_ng_1[:], &ng_1, WINDOW_G)
-	bits_ng_128 := ecmult_wnaf(wnaf_ng_128[:], &ng_128, WINDOW_G)
-
-	// calculate a_lam = a*lambda
-	var a_lam XYZ
-	a.mul_lambda(&a_lam)
-
-	// calculate odd multiples of a and a_lam
-	pre_a_1 := a.precomp(WINDOW_A)
-	pre_a_lam := a_lam.precomp(WINDOW_A)
-
-	bits := bits_na_1
-	if bits_na_lam > bits {
-		bits = bits_na_lam
-	}
-	if bits_ng_1 > bits {
-		bits = bits_ng_1
-	}
-	if bits_ng_128 > bits {
-		bits = bits_ng_128
-	}
-
-	r.Infinity = true
-
-	var tmpj XYZ
-	var tmpa XY
-	var n int
-
-	for i:=bits-1; i>=0; i-- {
-		r.Double(r)
-
-		if i < bits_na_1 {
-			n = wnaf_na_1[i]
-			if n > 0 {
-				r.Add(r, &pre_a_1[((n)-1)/2])
-			} else if n != 0 {
-				pre_a_1[(-(n)-1)/2].Neg(&tmpj)
-				r.Add(r, &tmpj)
-			}
-		}
-
-		if i < bits_na_lam {
-			n = wnaf_na_lam[i]
-			if n > 0 {
-				r.Add(r, &pre_a_lam[((n)-1)/2])
-			} else if n != 0 {
-				pre_a_lam[(-(n)-1)/2].Neg(&tmpj)
-				r.Add(r, &tmpj)
-			}
-		}
-
-		if i < bits_ng_1 {
-			n = wnaf_ng_1[i]
-			if n > 0 {
-				r.AddXY(r, &pre_g[((n)-1)/2])
-			} else if n != 0 {
-				pre_g[(-(n)-1)/2].Neg(&tmpa)
-				r.AddXY(r, &tmpa)
-			}
-		}
-
-		if i < bits_ng_128 {
-			n = wnaf_ng_128[i]
-			if n > 0 {
-				r.AddXY(r, &pre_g_128[((n)-1)/2])
-			} else if n != 0 {
-				pre_g_128[(-(n)-1)/2].Neg(&tmpa)
-				r.AddXY(r, &tmpa)
-			}
-		}
-	}
-}
-
-
 func (a *XYZ) Neg(r *XYZ) {
 	r.Infinity = a.Infinity
 	r.X = a.X
@@ -247,12 +147,6 @@ func (a *XYZ) Neg(r *XYZ) {
 	r.Y.Normalize()
 	r.Y.Negate(&r.Y, 1)
 }
-
-func (a *XYZ) mul_lambda(r *XYZ) {
-	*r = *a
-	r.X.Mul(&r.X, &TheCurve.beta)
-}
-
 
 func (a *XYZ) Double(r *XYZ) {
 	var t1, t2, t3, t4, t5 Field

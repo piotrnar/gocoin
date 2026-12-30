@@ -22,7 +22,7 @@ func verify_ref(sig *Signature, pubkey *XY, message *Number) bool {
 	var pr, pubkeyj XYZ
 	pubkeyj.SetXY(pubkey)
 
-	pubkeyj.ECmult(&pr, &u2, &u1)
+	pubkeyj.ecmult_ref(&pr, &u2, &u1)
 	if pr.IsInfinity() {
 		return false
 	}

@@ -121,7 +121,7 @@ func TestECmult(t *testing.T) {
 	expres.Z.SetHex("813925AF112AAB8243F8CCBADE4CC7F63DF387263028DE6E679232A73A7F3C31")
 
 	pubkeyj.ECmult(&pr, &u2, &u1)
-	if !pr.Equals(&expres) {
+	if !same_point(pr, expres) {
 		t.Error("ECmult failed")
 		pr.Print("got")
 		expres.Print("exp")
