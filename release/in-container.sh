@@ -41,6 +41,11 @@ for d in *; do
         rm -r "$d"
         continue
       fi
+      # A client left over from another release, or for the other processor, must not get into the archive
+      info=$(go version -m $in/client-$arch 2>&1) || true
+      for want in GOOS=darwin "GOARCH=$arch" "vcs.revision=$(git -C /gocoin rev-parse HEAD)" vcs.modified=false; do
+        grep -qF "$want" <<< "$info" || { echo "STOP: client-$arch was not built from this release: no $want"; exit 1; }
+      done
       cp $in/client-$arch "$d/client" ;;
   esac
   cp -r /gocoin/client/www /gocoin/client/miners.json /gocoin/wallet/wallet.cfg /gocoin/client/$start "$d/"
