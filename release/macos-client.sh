@@ -18,8 +18,8 @@ source=${2:-$(dirname "$0")/..}
 work=/tmp/gocoin-release # always the same folder, because its name influences the build
 export PATH=$work/go/bin:/usr/bin:/bin:/usr/sbin:/sbin
 # Settings from your shell must not change the build
-unset SDKROOT CPATH C_INCLUDE_PATH LIBRARY_PATH CC CXX GOROOT GOOS GOARCH GOEXPERIMENT GOFIPS140 GOWORK GO111MODULE \
-  CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS
+unset SDKROOT CPATH C_INCLUDE_PATH LIBRARY_PATH CC CXX GOROOT GOOS GOARCH GOARM64 GOEXPERIMENT GOFIPS140 GOWORK \
+  GO111MODULE CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS
 
 found=$(clang --version)
 found="${found%%$'\n'*}, SDK $(xcrun --show-sdk-version)"
