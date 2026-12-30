@@ -21,6 +21,7 @@
 * Lib/others/cgo/sipasec: building the client with the libsecp256k1 speedup no longer needs the GMP library
 * Client/WebUI: on the Miners page, "What do the columns mean?" is shown only in the Table view (it explains the table's columns, but was also there under the chart)
 * Client/RPC: "validateaddress" and "getwork" no longer panic on parameters that are not strings (or on malformed "getwork" data), returning a JSON-RPC -32602 error instead of dropping the connection; "getwork" also reports an error when no block is in progress, instead of an empty response
+* Release: the archives are made with the scripts from the folder "release", so anyone can rebuild them and get the same files; there is a separate archive for Macs with Apple Silicon (macos-arm64), the hashes of all the archives are in one signed sha256sum.txt.asc published next to them, and the archives have the www folder instead of www.tar.gz (www.zip)
 
 1.12.2 - 2026-12-27:
 * Client/TXPool: fixed a crash of the node (or txs getting mixed up), which could be triggered remotely with specially crafted transactions having the same 64-bit index - full transaction ids are compared now
