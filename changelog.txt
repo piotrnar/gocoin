@@ -1,4 +1,4 @@
-1.12.3:
+1.12.3 - 2026-12-30:
 * Lib/Utxo: new index of the UTXO records, made of small hash tables kept outside of Go's heap, instead of 256 Go maps - it takes about 10 bytes per transaction (it was between 20 and 40, plus the extra memory that the garbage collector needs for it), the garbage collector no longer has to go through it, and looking up the records is a bit faster; the format of UTXO.db has not changed
 * Lib/Utxo, Lib/chain: transactions having the same first 64 bits of their IDs are no longer mixed up in the UTXO database - someone could make such a pair on purpose and, after getting both of them mined, make the node refuse a valid block
 * Client: config value "Memory.UseGoHeap" has been removed (it is ignored), as the UTXO records can no longer be stored in Go's heap; "Memory.MemoryLimitMB" and the shown memory usage count in the UTXO index
