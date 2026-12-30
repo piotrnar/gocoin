@@ -1,5 +1,5 @@
 1.12.4:
-* Lib/secp256k1: verifying signatures (ECDSA, Schnorr and taproot commitments) with the native Go code takes up to 20% less time on 64-bit platforms - clients built with the libsecp256k1 speedup are not affected
+* Lib/secp256k1: verifying signatures (ECDSA, Schnorr and taproot commitments) with the native Go code takes about 30% less time on amd64 (where the multiplication of field elements is now written in assembly, which can be disabled by building with "-tags purego") and up to 20% less on the other 64-bit platforms - clients built with the libsecp256k1 speedup are not affected
 * Lib/secp256k1: the separate implementation for 32-bit platforms (10x26) has been removed and they use the same code as the 64-bit ones now (5x52) - signing gets about 10% slower there, verifying signatures a bit faster; it also fixes the 32-bit code giving a wrong result for some field elements just below a multiple of 2^256, which was practically impossible to happen by chance, but could make a valid signature or public key look invalid (or the other way around)
 
 1.12.3 - 2026-12-30:

@@ -1,0 +1,252 @@
+//go:build amd64 && !purego
+
+#include "textflag.h"
+
+// These are the same algorithms as in field_mul_go and field_sqr_go (see there for the details), with
+// all the 128-bit sums kept in the registers. Only the baseline amd64 instructions are used.
+//
+// The registers:
+//   SI = a, DI = b (field_mul_asm only)
+//   R9:R8 = c, R11:R10 = d
+//   R12 = t3, R13 = t4
+//   R15 = 2^52-1, BX = 0x1000003D10
+//   AX, DX, CX = temporary (in field_sqr_asm also DI)
+//
+// The result may overwrite the input, so it is stored only after the last read of a and b.
+
+// hi:lo += x * y
+#define MULADD(x, y, lo, hi) \
+	MOVQ x, AX \
+	MULQ y     \
+	ADDQ AX, lo \
+	ADCQ DX, hi
+
+// func field_mul_asm(r, a, b *Field)
+TEXT ·field_mul_asm(SB), NOSPLIT, $16-24
+	MOVQ a+8(FP), SI
+	MOVQ b+16(FP), DI
+	MOVQ $0xFFFFFFFFFFFFF, R15
+	MOVQ $0x1000003D10, BX
+	// d = a0*b3 + a1*b2 + a2*b1 + a3*b0
+	MOVQ 0(SI), AX
+	MULQ 24(DI)
+	MOVQ AX, R10
+	MOVQ DX, R11
+	MULADD(8(SI), 16(DI), R10, R11)
+	MULADD(16(SI), 8(DI), R10, R11)
+	MULADD(24(SI), 0(DI), R10, R11)
+	// c = a4*b4
+	MOVQ 32(SI), AX
+	MULQ 32(DI)
+	MOVQ DX, R9
+	MULQ BX
+	ADDQ AX, R10
+	ADCQ DX, R11
+	MOVQ R10, R12
+	ANDQ R15, R12
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MULADD(0(SI), 32(DI), R10, R11)
+	MULADD(8(SI), 24(DI), R10, R11)
+	MULADD(16(SI), 16(DI), R10, R11)
+	MULADD(24(SI), 8(DI), R10, R11)
+	MULADD(32(SI), 0(DI), R10, R11)
+	MOVQ $0x1000003D10000, AX
+	MULQ R9
+	ADDQ AX, R10
+	ADCQ DX, R11
+	MOVQ R10, R13
+	ANDQ R15, R13
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MOVQ R13, CX
+	SHRQ $48, CX
+	SHLQ $16, R13
+	SHRQ $16, R13
+	// c = a0*b0
+	MOVQ 0(SI), AX
+	MULQ 0(DI)
+	MOVQ AX, R8
+	MOVQ DX, R9
+	MULADD(8(SI), 32(DI), R10, R11)
+	MULADD(16(SI), 24(DI), R10, R11)
+	MULADD(24(SI), 16(DI), R10, R11)
+	MULADD(32(SI), 8(DI), R10, R11)
+	MOVQ R10, AX
+	ANDQ R15, AX
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	SHLQ $4, AX
+	ORQ CX, AX
+	MOVQ $0x1000003D1, CX
+	MULQ CX
+	ADDQ AX, R8
+	ADCQ DX, R9
+	MOVQ R8, AX
+	ANDQ R15, AX
+	MOVQ AX, r0-8(SP)
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MULADD(0(SI), 8(DI), R8, R9)
+	MULADD(8(SI), 0(DI), R8, R9)
+	MULADD(16(SI), 32(DI), R10, R11)
+	MULADD(24(SI), 24(DI), R10, R11)
+	MULADD(32(SI), 16(DI), R10, R11)
+	MOVQ R10, AX
+	ANDQ R15, AX
+	MULQ BX
+	ADDQ AX, R8
+	ADCQ DX, R9
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MOVQ R8, AX
+	ANDQ R15, AX
+	MOVQ AX, r1-16(SP)
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MULADD(0(SI), 16(DI), R8, R9)
+	MULADD(8(SI), 8(DI), R8, R9)
+	MULADD(16(SI), 0(DI), R8, R9)
+	MULADD(24(SI), 32(DI), R10, R11)
+	MULADD(32(SI), 24(DI), R10, R11)
+	MOVQ R10, AX
+	MULQ BX
+	ADDQ AX, R8
+	ADCQ DX, R9
+	MOVQ r+0(FP), DI
+	MOVQ R8, CX
+	ANDQ R15, CX
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MOVQ $0x1000003D10000, AX
+	MULQ R11
+	ADDQ AX, R8
+	ADCQ DX, R9
+	ADDQ R12, R8
+	ADCQ $0, R9
+	MOVQ R8, AX
+	ANDQ R15, AX
+	SHRQ $52, R9, R8
+	ADDQ R13, R8
+	MOVQ CX, 16(DI)
+	MOVQ AX, 24(DI)
+	MOVQ R8, 32(DI)
+	MOVQ r0-8(SP), AX
+	MOVQ r1-16(SP), DX
+	MOVQ AX, 0(DI)
+	MOVQ DX, 8(DI)
+	RET
+
+// func field_sqr_asm(r, a *Field)
+TEXT ·field_sqr_asm(SB), NOSPLIT, $16-16
+	MOVQ a+8(FP), SI
+	MOVQ $0xFFFFFFFFFFFFF, R15
+	MOVQ $0x1000003D10, BX
+	// d = 2*a0*a3 + 2*a1*a2
+	MOVQ 0(SI), AX
+	ADDQ AX, AX
+	MULQ 24(SI)
+	MOVQ AX, R10
+	MOVQ DX, R11
+	MOVQ 8(SI), DI
+	ADDQ DI, DI   // DI = 2*a1
+	MULADD(DI, 16(SI), R10, R11)
+	MOVQ 32(SI), AX
+	MULQ AX
+	MOVQ DX, R9
+	MULQ BX
+	ADDQ AX, R10
+	ADCQ DX, R11
+	MOVQ R10, R12
+	ANDQ R15, R12
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MOVQ 32(SI), CX
+	ADDQ CX, CX   // CX = 2*a4
+	MULADD(CX, 0(SI), R10, R11)
+	MULADD(DI, 24(SI), R10, R11)
+	MULADD(16(SI), 16(SI), R10, R11)
+	MOVQ $0x1000003D10000, AX
+	MULQ R9
+	ADDQ AX, R10
+	ADCQ DX, R11
+	MOVQ R10, R13
+	ANDQ R15, R13
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MOVQ R13, DI
+	SHRQ $48, DI  // tx
+	SHLQ $16, R13
+	SHRQ $16, R13
+	MOVQ 0(SI), AX
+	MULQ AX
+	MOVQ AX, R8
+	MOVQ DX, R9
+	MULADD(CX, 8(SI), R10, R11)
+	MOVQ 16(SI), AX
+	ADDQ AX, AX
+	MULQ 24(SI)
+	ADDQ AX, R10
+	ADCQ DX, R11
+	MOVQ R10, AX
+	ANDQ R15, AX
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	SHLQ $4, AX
+	ORQ DI, AX
+	MOVQ $0x1000003D1, DI
+	MULQ DI
+	ADDQ AX, R8
+	ADCQ DX, R9
+	MOVQ R8, AX
+	ANDQ R15, AX
+	MOVQ AX, r0-8(SP)
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MOVQ 0(SI), DI
+	ADDQ DI, DI   // DI = 2*a0
+	MULADD(DI, 8(SI), R8, R9)
+	MULADD(CX, 16(SI), R10, R11)
+	MULADD(24(SI), 24(SI), R10, R11)
+	MOVQ R10, AX
+	ANDQ R15, AX
+	MULQ BX
+	ADDQ AX, R8
+	ADCQ DX, R9
+	SHRQ $52, R11, R10
+	SHRQ $52, R11
+	MOVQ R8, AX
+	ANDQ R15, AX
+	MOVQ AX, r1-16(SP)
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MULADD(DI, 16(SI), R8, R9)
+	MULADD(8(SI), 8(SI), R8, R9)
+	MULADD(CX, 24(SI), R10, R11)
+	MOVQ R10, AX
+	MULQ BX
+	ADDQ AX, R8
+	ADCQ DX, R9
+	MOVQ r+0(FP), DI
+	MOVQ R8, CX
+	ANDQ R15, CX
+	SHRQ $52, R9, R8
+	SHRQ $52, R9
+	MOVQ $0x1000003D10000, AX
+	MULQ R11
+	ADDQ AX, R8
+	ADCQ DX, R9
+	ADDQ R12, R8
+	ADCQ $0, R9
+	MOVQ R8, AX
+	ANDQ R15, AX
+	SHRQ $52, R9, R8
+	ADDQ R13, R8
+	MOVQ CX, 16(DI)
+	MOVQ AX, 24(DI)
+	MOVQ R8, 32(DI)
+	MOVQ r0-8(SP), AX
+	MOVQ r1-16(SP), DX
+	MOVQ AX, 0(DI)
+	MOVQ DX, 8(DI)
+	RET

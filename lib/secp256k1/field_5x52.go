@@ -196,7 +196,8 @@ func (a *Field) is_zero_raw() bool {
 	return t1&t2&t3&0xFFFFFFFFFFFFF == 0xFFFFFFFFFFFFF && t4 == 0x0FFFFFFFFFFFF
 }
 
-func (a *Field) Mul(r, b *Field) {
+// field_mul_go sets r = a*b. The magnitudes of a and b must not exceed 8. All the pointers may be the same.
+func field_mul_go(r, a, b *Field) {
 	a0, a1, a2, a3, a4 := a.n[0], a.n[1], a.n[2], a.n[3], a.n[4]
 	b0, b1, b2, b3, b4 := b.n[0], b.n[1], b.n[2], b.n[3], b.n[4]
 
@@ -430,7 +431,8 @@ func (a *Field) Mul(r, b *Field) {
 	r.n[4] = c_lo + t4
 }
 
-func (a *Field) Sqr(r *Field) {
+// field_sqr_go sets r = a*a. The magnitude of a must not exceed 8. r and a may be the same.
+func field_sqr_go(r, a *Field) {
 	a0, a1, a2, a3, a4 := a.n[0], a.n[1], a.n[2], a.n[3], a.n[4]
 
 	var c_lo, c_hi, d_lo, d_hi uint64
