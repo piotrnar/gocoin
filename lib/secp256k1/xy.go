@@ -115,19 +115,6 @@ func (r *XY) SetXYZ(a *XYZ) {
 	r.Y = a.Y
 }
 
-func (a *XY) precomp(w int) (pre []XY) {
-	pre = make([]XY, (1 << (uint(w) - 2)))
-	pre[0] = *a
-	var X, d, tmp XYZ
-	X.SetXY(a)
-	X.Double(&d)
-	for i := 1; i < len(pre); i++ {
-		d.AddXY(&tmp, &pre[i-1])
-		pre[i].SetXYZ(&tmp)
-	}
-	return
-}
-
 func (a *XY) Neg(r *XY) {
 	r.Infinity = a.Infinity
 	r.X = a.X

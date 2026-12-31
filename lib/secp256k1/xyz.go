@@ -303,6 +303,7 @@ func (a *XYZ) Add(r, b *XYZ) {
 
 // r = a*G
 func ECmultGen(r *XYZ, a *Number) {
+	init_prec()
 	var n Number;
 	n.Set(&a.Int)
 	r.SetXY(&prec[0][n.rsh_x(4)])

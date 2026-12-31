@@ -9,6 +9,7 @@ import (
 // ecmult_ref is the original (slower) implementation of ECmult, together with the two functions
 // that only it needs. It uses the separate (normalizing) implementation of the points' addition.
 func (a *XYZ) ecmult_ref(r *XYZ, na, ng *Number) {
+	init_pre_g()
 	var na_1, na_lam, ng_1, ng_128 Number
 
 	// split na into na_1 and na_lam (where na = na_1 + na_lam*lambda, and na_1 and na_lam are ~128 bit)

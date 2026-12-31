@@ -191,6 +191,10 @@ func (a *XYZ) ECmult(r *XYZ, na, ng *Number) {
 		}
 	}
 
+	if !ng.is_zero() {
+		init_pre_g()
+	}
+
 	// split ng into ng_1 and ng_128 (where gn = gn_1 + gn_128*2^128, and gn_1 and gn_128 are ~128 bit)
 	ng.split(&ng_1, &ng_128, 128)
 	bits_ng_1 := ecmult_wnaf(wnaf_ng_1[:], &ng_1, WINDOW_G)
