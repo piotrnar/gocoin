@@ -323,6 +323,19 @@ document.addEventListener('keyup', function(event) {
 	if (event.key == "Escape" && !document.querySelector('.dlg-overlay')) closepopup()
 })
 
+// close the drop-down menus (<details class="menu">) after choosing something, or clicking elsewhere
+document.addEventListener('click', function(ev) {
+	var open = document.querySelectorAll('details.menu[open]')
+	for (var i=0; i<open.length; i++) {
+		if (!ev.target.closest('summary') || !open[i].contains(ev.target)) open[i].open = false
+	}
+})
+document.addEventListener('keydown', function(ev) {
+	if (ev.key != "Escape") return
+	var m = document.querySelector('details.menu[open]')
+	if (m) m.open = false
+})
+
 function css(selector, property, value) {
 	for (var i=0; i<document.styleSheets.length;i++) {//Loop through all styles
 		//Try add rule
@@ -638,6 +651,7 @@ window.addEventListener('resize', function() {
    --------------------------------------------------------------------------- */
 const glossary = {
 	spb   : ["SPB", "Satoshis per byte: the lowest fee rate that the node accepts at the moment. One satoshi is 0.00000001 BTC."],
+	spbfee: ["SPB", "Satoshis per byte: the fee divided by the virtual size of the transaction. One satoshi is 0.00000001 BTC."],
 	spkb  : ["SPKB", "Satoshis per 1000 bytes: the lowest fee rate that the node accepts at the moment. Divide it by 1000 to get SPB."],
 	pid   : ["PID", "Process ID: the number by which the operating system knows the running node."],
 	ecs   : ["ECs", "How many signatures the node has verified since it was started (EC stands for elliptic curve)."],

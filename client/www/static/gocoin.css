@@ -535,7 +535,7 @@ select[size] { padding: 4px; font-family: var(--mono); font-size: 12px; }
 
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); cursor: pointer; width: 15px; height: 15px; vertical-align: -2px; margin: 0 4px 0 0; }
 
-input[type=button], input[type=submit], button.btn, a.btn {
+input[type=button], input[type=submit], button.btn, a.btn, summary.btn {
 	font-family: inherit;
 	font-size: 13px;
 	font-weight: 600;
@@ -564,12 +564,12 @@ input[type=button]:disabled, input[type=submit]:disabled, button.btn:disabled {
 	cursor: not-allowed;
 	transform: none;
 }
-.primary, input[type=submit].primary {
+.primary, input[type=submit].primary, .btn.btn.primary {
 	background: var(--accent);
 	border-color: var(--accent);
 	color: var(--accent-ink);
 }
-.primary:hover, input[type=submit].primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.primary:hover, input[type=submit].primary:hover, .btn.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
 .danger { color: var(--neg); border-color: var(--neg); }
 .danger:hover { background: var(--tint-neg); border-color: var(--neg); }
 .btn-sm, input.btn-sm { padding: 4px 11px; font-size: 13px; }
@@ -579,6 +579,7 @@ input[type=button]:disabled, input[type=submit]:disabled, button.btn:disabled {
 .walhead input[type=button], input[type=button].btn-strong { padding: 6px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
 .walhead input[type=button]:not(.primary):not(.danger), input[type=button].btn-strong:not(.primary):not(.danger) { background: var(--surface-2); border-color: var(--line-2); }
 .walhead input[type=button]:not(.primary):not(.danger):hover:enabled, input[type=button].btn-strong:not(.primary):not(.danger):hover:enabled { background: var(--tint-accent); border-color: var(--accent); }
+.walhead input[type=button].primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .walhead input[type=button].primary:hover:enabled, input[type=button].btn-strong.primary:hover:enabled { background: var(--accent-2); border-color: var(--accent-2); }
 .walhead input[type=button].danger, input[type=button].btn-strong.danger { background: var(--tint-neg); }
 .walhead input[type=button].danger:hover:enabled, input[type=button].btn-strong.danger:hover:enabled { background: var(--neg); color: #fff; }
@@ -591,19 +592,6 @@ input[type=button]:disabled, input[type=submit]:disabled, button.btn:disabled {
 	border-radius: 50%;
 	animation: spin .8s linear infinite;
 	vertical-align: middle;
-}
-/* wallet page: the name of the currently loaded wallet */
-.walname {
-	display: inline-block;
-	margin-left: 6px;
-	padding: 2px 10px;
-	font-size: 14px;
-	font-weight: 600;
-	color: var(--text);
-	background: var(--tint-accent);
-	border: 1px solid var(--accent);
-	border-radius: var(--radius-s);
-	vertical-align: 1px;
 }
 .btn-block { width: 100%; }
 
@@ -875,6 +863,99 @@ td.addr_long { font-size: 10px; font-weight: 600; white-space: nowrap; font-fami
 td.addr_pubkey { font-size: 9.5px; font-weight: 600; white-space: nowrap; font-family: var(--mono); }
 td.addr_norm { font-weight: 600; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
 td.addr_label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+#walltab { font-size: 13px; }
+#walltab td { padding: 9px 8px; }
+#walltab :is(th, td):first-child { padding-left: 16px; }
+#walltab :is(th, td):last-child { padding-right: 16px; }
+#walltab td.addr_label { font-weight: 600; max-width: 200px; }
+#walltab td.addr_label:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+#walltab td.nolabel { font-weight: 400; color: var(--text-3); }
+#walltab td.balbtc b { font-weight: 600; }
+.waladdr > div { display: flex; align-items: center; }
+.waladdr > div > :not(.adr) { flex: none; }
+.waladdr .adr { font-family: var(--mono); font-size: 12px; word-break: break-all; margin-right: 6px; }
+.tag {
+	display: inline-block; min-width: 76px; margin-right: 10px; padding: 1px 7px;
+	font-size: 11px; font-weight: 600; text-align: center; white-space: nowrap;
+	background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px;
+}
+.tag.pubkey { color: var(--text-2); }
+
+/* wallet page: wallets as tabs, with the balance of the selected one */
+#walhero { position: relative; z-index: 2; } /* for the menu to open over the panels below */
+.walbar { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.waltabs { display: flex; flex-wrap: wrap; flex: 1; min-width: 0; }
+.waltabs input.walbtn, .waltabs .newwal {
+	font: inherit; font-weight: 500; color: var(--text-2); cursor: pointer;
+	background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; box-shadow: none;
+	padding: 13px 12px 11px; margin-bottom: -1px;
+}
+.waltabs input.walbtn:hover, .waltabs .newwal:hover { color: var(--text); background: none; }
+.waltabs input.walbtn.sel { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.waltabs .newwal { color: var(--info); }
+.waltabs :is(input.walbtn, .newwal):focus-visible { box-shadow: var(--focus); outline: none; }
+.walbal { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 22px 16px 24px; }
+.walsum { font-size: 34px; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; }
+.walsum small { font-size: 17px; font-weight: 500; color: var(--text-2); letter-spacing: 0; }
+.walbal-side { display: flex; flex-direction: column; align-items: flex-end; gap: 14px; }
+.walfmt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid var(--line); }
+.walfmt .walminwarn { margin-left: auto; }
+.walintro { text-align: center; padding: 46px 20px 52px; }
+.walintro h2 { font-size: 20px; }
+.walintro p { max-width: 480px; margin: 0 auto 18px; color: var(--text-2); }
+
+/* drop-down menu: <details class="menu"> (closed by the click handler in gocoin.js) */
+details.menu { position: relative; }
+details.menu > summary { list-style: none; }
+details.menu > summary::-webkit-details-marker { display: none; }
+details.menu > summary::after { content: " \25BE"; color: var(--text-2); }
+.menu-list {
+	position: absolute; z-index: 5; right: 0; top: calc(100% + 6px); min-width: 230px; padding: 6px;
+	background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.menu-list form { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.menu-list input:is([type=button], [type=submit]) {
+	display: block; width: 100%; padding: 8px 10px; text-align: left; font-weight: 500;
+	background: none; border: 0; box-shadow: none;
+}
+.menu-list input:is([type=button], [type=submit]):hover:enabled { background: var(--hover); }
+.menu-list input[type=button].danger { color: var(--neg); }
+
+/* spend page: the steps on the left, the summary of the payment on the right */
+.spend { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 16px; align-items: start; }
+.spend-sum { position: sticky; top: 70px; }
+html[data-text="large"] .spend { grid-template-columns: 1fr; }
+html[data-text="large"] .spend-sum { position: static; }
+.stepno {
+	display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 8px;
+	font-size: 12px; font-weight: 700; color: var(--bg); background: var(--text); border-radius: 50%;
+}
+.coins { max-height: 392px; overflow: auto; }
+.coins th { position: sticky; top: 0; z-index: 1; }
+#unspent td { padding: 7px 8px; }
+#unspent tr.picked { background: var(--tint-accent); border-left-color: var(--accent); }
+#unspent .coinadr { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+.payto { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.payto-row { display: flex; align-items: center; gap: 8px; position: relative; }
+.payto-row + .payto-row { margin-top: 8px; }
+.payto-row .adr { flex: 1; min-width: 0; }
+.payto-row .lab { flex: none; width: 62px; color: var(--text-2); }
+.payto-row .who { color: var(--pos); font-weight: 600; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.payto .problem { margin: 6px 0 0 70px; }
+.problem { color: var(--neg); font-size: 12.5px; }
+.problem:empty { display: none; }
+select.abook { position: absolute; left: 70px; right: 0; top: calc(100% + 4px); z-index: 20; border: 1px solid var(--line-2); border-radius: var(--radius-s); box-shadow: var(--shadow-lg); background: var(--surface); }
+select.abook option { padding: 3px 6px; }
+.formrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.formrow + .formrow { margin-top: 12px; }
+.formrow > .lab { flex: none; width: 110px; color: var(--text-2); }
+.sumrow { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 7px 0; }
+.sumrow > span:first-child { color: var(--text-2); }
+.sumrow b { font-family: var(--mono); font-size: 13.5px; }
+.sumrow.tot { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 11px; }
+.sumstat { min-height: 38px; margin: 10px 0; font-size: 13px; color: var(--text-2); }
+.sumstat.bad { color: var(--neg); font-weight: 600; }
+.sumstat.ok { color: var(--pos); font-weight: 600; }
 td.balbtc { text-align: right; font-family: var(--mono); font-size: 13px; width: 150px; }
 .p2sh, .p2sh-p2wpkh { color: var(--warn); }
 .native, .p2wpkh { color: var(--pos); }
@@ -1017,7 +1098,8 @@ div.conhint { font-family: var(--mono); font-size: 11.5px; color: var(--text-2);
    Responsive
    -------------------------------------------------------------------------- */
 @media (max-width: 900px) {
-	.grid2, .grid2.grow-left, .grid-side { grid-template-columns: 1fr; }
+	.grid2, .grid2.grow-left, .grid-side, .spend { grid-template-columns: 1fr; }
+	.spend-sum { position: static; }
 	.topbar-in { padding: 0 14px; gap: 8px; }
 	.page { padding: 14px 12px 30px; }
 }

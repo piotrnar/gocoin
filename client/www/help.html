@@ -88,58 +88,64 @@ Balance of your (watch-only) wallets.
 <span class="note">Note that the wallets' data is only stored inside your browser.</span>
 
 <h3>Your wallets</h3>
-Each of the wallets stored in your browser gets a button in the <b>Available wallets</b> row - click it to switch. Use <span class="but">Move left</span> / <span class="but">Move right</span> to reorder
-and <span class="but">Delete This Wallet</span> to remove the current one.<br>
-<span class="but">Edit</span> lets you rename the wallet and edit its list of addresses.
+Each of the wallets stored in your browser has its own tab - click it to switch. <a>+ New wallet</a> adds another one.<br>
+The <span class="but">Manage</span> menu lets you edit the list of addresses of the current wallet, save it under another name,
+change the order of the tabs or delete the wallet.<br>
 Only list <b>public addresses</b> there - one per line, optionally followed by a label.
 Lines starting with <b>#</b> are ignored, except for <b># SegWit</b>, <b># SegWit P2SH</b> and <b># SegWit Tap</b>
 which switch the format that the following change addresses get translated to in <a href="/send">Spend</a>.
 
 <h3>Current wallet</h3>
-The total balance and the balance of each individual address.<br>
+The total balance and the balance of each individual address. Click a label to edit it.<br>
 Click on <span class="but"><img class="qrcode" valign="bottom"> QR</span> to see the QR code of the corresponding address.<br>
-Download <a>balance.zip</a> to use the current balance with gocoin's <b>wallet</b> tool.<br>
-Tick <b>Show unconfirmed</b> to also account for the wallet's transactions that are still in the memory pool.<br>
+Use <b>Download balance.zip</b> from the <span class="but">Manage</span> menu to use the current balance with gocoin's <b>wallet</b> tool.<br>
+Switch on <b>Show unconfirmed</b> to also account for the wallet's transactions that are still in the memory pool.<br>
 <span class="note">If <span class="cod">MinValue</span> is set in the config file, outputs below it are not tracked
 and a warning is displayed.</span>
 
 <h3>Address formats</h3>
-Click on the first column's header to switch between <b>Public Key</b>, <b>Old / P2KH</b> and <b>New / P2TAP</b>
-(the first and the last one require a wallet with raw public keys).<br>
-Click on the segwit column's header to switch it between the backward compatible <b>P2SH-P2WPKH</b>
-and the native bech32 <b>P2WPKH</b> format.<br>
+Choose above the list which type of address to show: <b>As in the wallet</b>, <b>Legacy</b> (P2KH), <b>P2SH SegWit</b>
+(the backward compatible P2SH-P2WPKH), <b>SegWit</b> (native bech32 P2WPKH) or <b>Taproot</b> (P2TAP).<br>
+Converting to <b>Legacy</b> and <b>Taproot</b> requires a wallet with raw public keys. An address that cannot be converted
+is shown as it is in the wallet - the tag in front of it always tells its actual type.<br>
 All these addresses are derived from the same keys, so you can deposit to any of them
 and still spend it with gocoin's <b>wallet</b>.
 
 <h3>Turn wallet functionality off</h3>
-Disable the wallet to save memory and speed up block chain processing.
+Use the <span class="but">Manage</span> menu to disable the wallet, which saves memory and speeds up block chain processing.
 Switching it on and off does not require a restart, but may take a while.
 
 <hr>
 <a name="send" href="/send"><h2>Spend</h2></a>
 Create a transaction to be signed by gocoin's <b>wallet</b> tool.
 
-<h3>Select Inputs</h3>
-First go to the bottom of the form, choose the wallet and tick the unspent outputs you want to spend.<br>
-Together they must carry enough BTC to cover all the outputs and the fee.<br>
-<span class="note">All the selected inputs go into one transaction, no matter what amounts you enter above.</span>
+<h3>1. Choose coins</h3>
+Choose the wallet and tick the coins (unspent outputs) you want to spend.
+Click a label or an address to select all of its coins at once.<br>
+Together they must carry enough BTC to cover all the amounts and the fee.<br>
+<span class="note">All the selected coins go into one transaction, no matter what amounts you enter below.</span>
 
-<h3>Payment details</h3>
-Fill in the outputs (address - BTC value); use <a>+add output</a> and <a>-remove last</a> to change their number.<br>
-<span class="but">Edit Address Book</span> stores your frequently used addresses in the browser.
-The button next to each output opens a list to pick one of them from,
-and it shows the label whenever the address you typed in is a known one.<br>
-<b>Sequence</b> is the input sequence number: the default <b>-3</b> marks the transaction as replaceable (RBF),
-while <b>-1</b> or <b>-2</b> makes it final.<br>
-<b>Change</b> selects where the remainder goes. If the address you want is not on the list,
+<h3>2. Recipients</h3>
+Enter the address and the amount, either in <b>BTC</b> or in <b>mBTC</b>. Use <a>+ Add another recipient</a> to pay to more addresses.<br>
+<span class="but">Edit address book</span> stores your frequently used addresses in the browser.
+The <span class="but">Address book</span> button next to each address opens a list to pick one of them from,
+and the label is shown below whenever the address you typed in is a known one.
+
+<h3>3. Fee and change</h3>
+Leave <b>Calculate at</b> switched on and give the price in Satoshis Per Byte - the fee will then follow the estimated
+size of the transaction. Switch it off to type the fee in.<br>
+<b>Change goes to</b> selects where the remainder goes. If the address you want is not on the list,
 add it to the current wallet on the <a href="/wallet">Wallet</a> page.<br>
-For the fee, either type the value in, or leave <b>Auto-calc transaction fee</b> ticked and give the price in
-Satoshis Per Byte - the fee will then follow the estimated size of the transaction.<br>
+<b>Sequence</b> (under <b>Advanced</b>) is the input sequence number: the default <b>-3</b> marks the transaction as replaceable (RBF),
+while <b>-1</b> or <b>-2</b> makes it final.<br>
+The estimated size includes the change output whenever there is some change.
+A change too small to be sent (the nodes would not relay such a transaction) gets added to the calculated fee -
+the <b>Summary</b> tells you when it happens. If you have typed the fee in, it stays as it is and you only get a warning.<br>
 <span class="note">Note that the estimated transaction size may not be accurate.
 It assumes compressed public keys and 2-of-3 multisig for P2SH addresses.</span>
 
 <h3>Download payment.zip</h3>
-Press this button to download <b>payment.zip</b><br>
+The <b>Summary</b> shows the totals and tells you what is still missing. When it is ready, press this button to download <b>payment.zip</b><br>
 Move this file to the PC with the <b>wallet</b> tool and extract it there.
 Then execute the payment command (by default it is in the file <span class="cod">pay_cmd.txt</span>).<br>
 The <b>wallet</b> tool will create and sign the transaction, just as you have defined it here.

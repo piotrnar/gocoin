@@ -20,8 +20,7 @@
 <script>
 var segwit_active=true
 var qrcode = new QRCode(document.getElementById("qrcode"), {width:300, height:300})
-var address_type // initited from localStorage's wallet_address_type: 0 = pubkey, 1 - P2KH, 2 - P2TAP
-var p2sh_sw_mode // when set to true, use old (base58) address type
+var addr_format // which address to show: base, p2kh, p2wpkh, p2sh or p2tap (see displayed_address)
 
 function showqrcode(label, addr) {
 	qr_label.innerText = label
@@ -41,7 +40,6 @@ function switchwallet_button_click_browser() {
 	if (edit_in_progress) {
 		close_editor()
 	}
-	cur_wallet_name.innerText = this.value
 	switch_to_webwallet(this.value)
 }
 
@@ -51,7 +49,58 @@ function remove_comment_from_label(lab) {
 	return lab.substr(0, i)
 }
 
+// returns the address in the selected format, or the one from the wallet, if it has no such format
+function displayed_address(adr, rec) {
+	var res = ''
+	if (valid_pubkey(adr)) {
+		var pkb = hex2array(adr)
+		if (addr_format=='p2kh')  res = pubkey_to_p2kh(pkb)
+		if (addr_format=='p2tap')  res = sw_encode(testnet?"tb":"bc", 1, pkb.slice(1, 33))
+	}
+	if (segwit_active) {
+		if (addr_format=='p2wpkh')  res = rec.SegWitNativeAddr
+		if (addr_format=='p2sh')  res = rec.SegWitAddr
+	}
+	return res || adr
+}
+
+// name and css class of the address type
+function address_kind(adr) {
+	if (valid_pubkey(adr))  return ['Public key', 'pubkey']
+	if (/^(bc|tb)1/i.test(adr)) {
+		if (/^..1p/i.test(adr))  return ['Taproot', 'p2tap']
+		return adr.length>45 ? ['SegWit script', 'p2wsh'] : ['SegWit', 'p2wpkh']
+	}
+	return (adr[0]=='3' || adr[0]=='2') ? ['P2SH', 'p2sh'] : ['Legacy', 'pubkey']
+}
+
 function add_address_and_icons(td, adr, lab) {
+	var kind = address_kind(adr)
+	var k = document.createElement("span")
+	k.className = 'tag ' + kind[1]
+	k.innerText = kind[0]
+	var box = document.createElement("div")
+	td.appendChild(box)
+	td = box
+	td.appendChild(k)
+
+	var a = document.createElement("span")
+	a.className = 'hand adr'
+	a.title = "Copy to clipboard"
+	a["text2copy"] = adr
+	a.innerText = adr
+	a.addEventListener("click", copyonclick)
+	td.appendChild(a)
+
+	var cpy = document.createElement("button")
+	cpy.type = 'button'
+	cpy.className = 'act'
+	cpy.innerHTML = '<img class="copyic" alt="">Copy'
+	cpy.title = "Copy to clipboard"
+	cpy["text2copy"] = adr
+	cpy.addEventListener("click", copyonclick)
+	td.appendChild(cpy)
+
 	var qrc = document.createElement("button")
 	qrc.type = 'button'
 	qrc.className = 'act'
@@ -61,15 +110,6 @@ function add_address_and_icons(td, adr, lab) {
 	qrc["qr_label"] = lab
 	qrc.onclick = function(){showtheqr(this)}
 	td.appendChild(qrc)
-
-	// add static text with btc address
-	var a = document.createElement("span")
-	a.className = 'hand'
-	a.title = "Copy to clipboard"
-	a["text2copy"] = adr
-	a.innerText = '\u00A0' + adr
-	a.addEventListener("click", copyonclick)
-	td.appendChild(a)
 }
 
 function fetch_wallet_balance(name) {
@@ -133,93 +173,65 @@ function fetch_wallet_balance(name) {
 				row["btc_addr"] = wallet_addr[i]
 				row["addr_label"] = wallet[i].label
 
-				td = row.insertCell(-1)
-				var adr_string = wallet_addr[i]
-				var pubkey_mode = valid_pubkey(adr_string);
-				if (pubkey_mode && address_type!=0) {
-					var pkb = hex2array(adr_string)
-					if (address_type==1) {
-						adr_string = pubkey_to_p2kh(pkb)
-					} else { // address_type==2
-						adr_string = sw_encode(testnet?"tb":"bc", 1, pkb.slice(1, 33))
-					}
-				}
-				if (pubkey_mode && address_type==0) {
-					td.className = "addr_pubkey pubkey"
-				} else {
-					td.className = (adr_string.length>45) ? "addr_long" : "addr_norm"
-					if (pubkey_mode)  td.classList.add('pubkey')
-				}
-
-				add_address_and_icons(td, adr_string, wallet[i].label)
+				var label = remove_comment_from_label(wallet[i].label).trim()
 				td = row.insertCell(-1)
 				td.className = "hand addr_label"
-				td.innerText = remove_comment_from_label(wallet[i].label)
+				td.title = "Click to edit the label"
+				td.innerText = label || 'Add label'
+				if (label=='') {
+					td.classList.add("nolabel")
+				}
 				if (wallet[i].virgin) {
 					td.classList.add("i")
 				}
-				//? ' ***' : '' )
 				td["row_idx"] = idxx
 				td.addEventListener('click', edit_label)
 
 				td = row.insertCell(-1)
-				td.className = "balbtc"
-				if (rec.OutCnt>0) {
-					td.innerText = val2str_pad(rec.Value,true)
-				}
-				if (mempool) {
-					if (rec.PendingValue>0) {
-						td.innerHTML += '<br><span class="unspent_plus">+' + val2str_pad(rec.PendingValue,true) + '</span>'
-					}
-					if (rec.SpendingValue>0) {
-						td.innerHTML += '<br><span class="unspent_minus">-' + val2str_pad(rec.SpendingValue,true) + '</span>'
-					}
-				}
-
-				if (mempool) {
-					if (rec.PendingCnt>0) {
-						td.innerHTML += '<br><span class="unspent_plus">+' + rec.PendingCnt + '</span>'
-					}
-					if (rec.SpendingCnt>0) {
-						td.innerHTML += '<br><span class="unspent_minus">-' + rec.SpendingCnt + '</span>'
-					}
-				}
-
-				// empty column,  for space
-				row.insertCell(-1)
-
-				td = row.insertCell(-1)
-
-				td.className = 'segwitaddr'
-				if (p2sh_sw_mode) {
-					td.classList.add('p2sh')
-					if (segwit_active && rec.SegWitAddr!='') {
-						add_address_and_icons(td, rec.SegWitAddr, wallet[i].label)
-					}
-				} else {
-					td.classList.add('native')
-					if (segwit_active && rec.SegWitNativeAddr!='') {
-						add_address_and_icons(td, rec.SegWitNativeAddr, wallet[i].label)
-					}
-				}
+				td.className = "waladdr"
+				add_address_and_icons(td, displayed_address(wallet_addr[i], rec), wallet[i].label)
 
 				td = row.insertCell(-1)
 				td.className = 'outcnt'
 				if (rec.OutCnt>0) {
 					td.innerText = rec.OutCnt
 					if (rec.SegWitCnt>0)
-						td.innerHTML += ' <span class="segwitaddr p2sh">+' + rec.SegWitCnt + '</span>'
+						td.innerHTML += ' <span class="segwitaddr p2sh" title="to the P2SH-P2WPKH address">+' + rec.SegWitCnt + '</span>'
 
 					if (rec.SegWitNativeCnt>0) {
-						td.innerHTML += ' <span class="segwitaddr native">+' + rec.SegWitNativeCnt + '</span>'
+						td.innerHTML += ' <span class="segwitaddr native" title="to the SegWit address">+' + rec.SegWitNativeCnt + '</span>'
 					}
 
 					if (rec.SegWitTapCnt>0) {
-						td.innerHTML += ' <span class="segwitaddr p2tap">+' + rec.SegWitTapCnt + '</span>'
+						td.innerHTML += ' <span class="segwitaddr p2tap" title="to the Taproot address">+' + rec.SegWitTapCnt + '</span>'
 					}
 					totouts += rec.OutCnt
 				} else {
 					td.innerHTML = icon_button('class="del"', 'Remove', 'Remove this unused address from the wallet', 'setunused('+idxx+')')
+				}
+				if (mempool) {
+					if (rec.PendingCnt>0) {
+						td.innerHTML += '<div class="unspent_plus">+' + rec.PendingCnt + '</div>'
+					}
+					if (rec.SpendingCnt>0) {
+						td.innerHTML += '<div class="unspent_minus">−' + rec.SpendingCnt + '</div>'
+					}
+				}
+
+				td = row.insertCell(-1)
+				td.className = "balbtc"
+				if (rec.OutCnt>0) {
+					td.innerHTML = '<b>' + val2str_pad(rec.Value,true) + '</b>'
+				} else {
+					td.innerHTML = '<span class="muted">0</span>'
+				}
+				if (mempool) {
+					if (rec.PendingValue>0) {
+						td.innerHTML += '<div class="unspent_plus">+' + val2str_pad(rec.PendingValue,true) + '</div>'
+					}
+					if (rec.SpendingValue>0) {
+						td.innerHTML += '<div class="unspent_minus">−' + val2str_pad(rec.SpendingValue,true) + '</div>'
+					}
 				}
 
 				totvalin += rec.PendingValue
@@ -230,13 +242,13 @@ function fetch_wallet_balance(name) {
 				totbtc += rec.Value
 				idxx++
 			}
-			total_btc.innerText = val2str(totbtc)
+			total_btc.innerText = val2str_pad(totbtc,true)
 			unspent_outs.innerText = totouts
 
 			if (mempool && totcntin>0) {
 				arriving_btc.innerText = val2str(totvalin)
 				arriving_cnt.innerText = totcntin
-				arriving_info_id.style.display = 'table-cell'
+				arriving_info_id.style.display = 'inline'
 			} else {
 				arriving_info_id.style.display = 'none'
 			}
@@ -244,7 +256,7 @@ function fetch_wallet_balance(name) {
 			if (mempool && totcntout>0) {
 				spending_btc.innerText = val2str(totvalout)
 				spending_cnt.innerText = totcntout
-				spending_info_id.style.display = 'table-cell'
+				spending_info_id.style.display = 'inline'
 			} else {
 				spending_info_id.style.display = 'none'
 			}
@@ -271,7 +283,7 @@ function switch_to_webwallet(name) {
 	// move the highlight to the button of the selected wallet
 	var buts = browser_wallets.getElementsByClassName("walbtn")
 	for (var i=0; i<buts.length; i++) {
-		buts[i].classList.toggle("primary", buts[i].value==name)
+		buts[i].classList.toggle("sel", buts[i].value==name)
 	}
 	fetch_wallet_balance(name)
 }
@@ -325,18 +337,29 @@ function move_wallet_right() {
 	spa_reload()
 }
 
-function edit_wallet() {
-	try {
-		var name = qswal.options[qswal.selectedIndex].text
-		walletfname.value = name
-		walletdata.value = localStorage.getItem("gocoinWal_"+name)
-	} catch (e) {
-		walletfname.value = "DEFAULT"
-		walletdata.value = "# New empty wallet"
-	}
-	showwal.style.display='none'
+function open_editor(name, data, is_new) {
+	walletfname.value = name
+	walletdata.value = data
+	formwal_title.innerText = is_new ? 'New wallet' : 'Edit wallet'
+	formwal["is_new"] = is_new
+	rename_field.style.display = is_new ? 'none' : ''
+	name_label.style.display = is_new ? '' : 'none'
+	allow_name_change.checked = false
+	walletfname.disabled = !is_new
+	showwal.style.display = nowal.style.display = 'none'
 	formwal.style.display='block'
 	edit_in_progress = true
+	if (is_new) {
+		walletfname.focus()
+		walletfname.select()
+	}
+}
+function edit_wallet() {
+	var name = qswal.options[qswal.selectedIndex].text
+	open_editor(name, localStorage.getItem("gocoinWal_"+name), false)
+}
+function new_wallet() {
+	open_editor(qswal.options.length==0 ? "DEFAULT" : "", "", true)
 }
 function setunused(idx) {
 	var tr = document.getElementById('walrow'+idx)
@@ -384,14 +407,31 @@ function edit_label() {
 	})
 }
 function close_editor() {
-	showwal.style.display='block'
 	formwal.style.display='none'
 	edit_in_progress = false
+	show_wallet_or_intro()
+}
+function show_wallet_or_intro() {
+	var any = qswal.options.length > 0
+	showwal.style.display = any ? 'block' : 'none'
+	nowal.style.display = any ? 'none' : 'block'
 }
 function save_web_wallet() {
-	var name = walletfname.value
+	var name = walletfname.value.trim()
 	var curr_wallets = localStorage.getItem("gocoinWallets")
 	var names = curr_wallets.split('|')
+	if (name=="" || name.indexOf('|')!=-1) {
+		gc_alert("Enter a name for the wallet (it cannot contain the | character).", {title:"Wallet name"})
+		return
+	}
+	if (formwal["is_new"] && names.indexOf(name)!=-1) {
+		gc_alert("You already have a wallet named \"" + name + "\".", {title:"Wallet name"})
+		return
+	}
+	if (parse_wallet(walletdata.value).length==0) {
+		gc_alert("Enter at least one address.", {title:"No addresses"})
+		return
+	}
 	var i;
 	console.log("saving", name)
 	for (i=0; i<names.length; i++) {
@@ -422,23 +462,17 @@ function delete_wallet() {
 }
 
 function create_switch_buttons() {
-	try {
-		var wal_name = qswal.options[qswal.selectedIndex].text
-		cur_wallet_name.innerText = wal_name
-
-		for (var i=0; i<qswal.options.length; i++) {
-			var na = qswal.options[i].value
-			var but = document.createElement("input")
-			but.type = "button"
-			but.value = na
-			but.className = "btn-sm walbtn" + (na==wal_name ? " primary" : "")
-			but.onclick = switchwallet_button_click_browser
-			browser_wallets.appendChild(but)
-		}
-	} catch (e) {
-		cur_wallet_name.innerText = 'none (edit to create)'
-		delwal_button.disabled = true
+	var any = qswal.options.length > 0
+	for (var i=0; i<qswal.options.length; i++) {
+		var but = document.createElement("input")
+		but.type = "button"
+		but.value = qswal.options[i].value
+		but.className = "walbtn" + (i==qswal.selectedIndex ? " sel" : "")
+		but.onclick = switchwallet_button_click_browser
+		browser_wallets.insertBefore(but, newwal_button)
 	}
+	delwal_button.disabled = editwal_button.disabled = balzip_button.disabled = !any
+	show_wallet_or_intro()
 }
 document.addEventListener('DOMContentLoaded', function() {
 	create_switch_buttons()
@@ -484,92 +518,88 @@ function get_balance_zip() {
 	form.remove()
 }
 
-function p2sh_sw_mode_changed() {
-	p2sh_sw_mode_str.innerText = p2sh_sw_mode ? "P2SH-P2WPKH" : "P2WPKH"
-}
-
-function switch_segwit_p2sh() {
-	p2sh_sw_mode = !p2sh_sw_mode
-	p2sh_sw_mode_changed()
-	localStorage.setItem("wallet_segwit_p2sh", p2sh_sw_mode)
-	fetch_wallet_balance(null)
-}
-
-function update_address_type() {
-	var tx2set = 'WTF'
-	switch (address_type) {
-		case 0: tx2set='Public Key'; break
-		case 1: tx2set='Old / P2KH'; break
-		case 2: tx2set='New / P2TAP'; break
-	}
-	at_type_str.innerText = tx2set
-}
-
-function at_click() {
-	if (++address_type==3) {
-		address_type = 0
-	}
-	localStorage.setItem("wallet_address_type", address_type)
-	update_address_type()
+function addr_format_changed(el) {
+	addr_format = el.value
+	localStorage.setItem("wallet_addr_format", addr_format)
 	fetch_wallet_balance(null)
 }
 
 </script>
 <select id="qswal" style="display:none"></select>
 
-<div class="panel">
-<div class="panel-head walhead">
-	<h2>Your wallets</h2>
-	<div id="browser_wallets" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"></div>
-	<div class="panel-tools">
-		<input id="move_left" type="button" value="← Move" onclick="move_wallet_left()" class="btn-sm" title="Move this wallet left">
-		<input id="move_right" type="button" value="Move →" onclick="move_wallet_right()" class="btn-sm" title="Move this wallet right">
-		<input type="button" id="delwal_button" value="Delete this wallet" onclick="delete_wallet()" class="btn-sm danger">
+<div class="panel" id="walhero">
+<div class="walbar">
+	<div id="browser_wallets" class="waltabs">
+		<button type="button" id="newwal_button" class="newwal" onclick="new_wallet()">+ New wallet</button>
 	</div>
+	<details class="menu">
+		<summary class="btn">Manage</summary>
+		<div class="menu-list">
+			<input id="editwal_button" type="button" value="Edit addresses" onclick="edit_wallet()">
+			<input id="balzip_button" type="button" value="Download balance.zip" onclick="get_balance_zip()" title="Download the balance for gocoin's wallet tool">
+			<input id="move_left" type="button" value="Move left" onclick="move_wallet_left()" title="Move this wallet left">
+			<input id="move_right" type="button" value="Move right" onclick="move_wallet_right()" title="Move this wallet right">
+			<input id="delwal_button" type="button" value="Delete this wallet" onclick="delete_wallet()" class="danger">
+			<form id="form_b" method="post" action="cfg" style="display:none" onsubmit="return gc_confirm_submit(this, event, 'Disable the wallet functionality? It lowers memory usage and speeds up block processing.', {title:'Disable wallet', ok:'Disable'})">
+			<input type="hidden" name="wallet" value="off">
+			<input type="hidden" name="page" value="/wallet">
+			<input type="submit" value="Turn wallet functionality off" title="Lowers memory usage and speeds up block processing">
+			</form>
+		</div>
+	</details>
+</div>
+
+<div id="showwal">
+<div class="walbal">
+	<div>
+		<div class="muted">Balance <span title="Loading balance" id="loading_icon" class="spinner" style="display:none"></span></div>
+		<div class="walsum"><span id="total_btc">…</span> <small>BTC</small></div>
+		<div class="stat-row">
+			<span>in <b id="unspent_outs"></b> outputs</span>
+			<span id="arriving_info_id" style="display:none" class="unspent_plus">+ <b id="arriving_btc"></b> BTC arriving in <b id="arriving_cnt"></b> outputs</span>
+			<span id="spending_info_id" style="display:none" class="unspent_minus">− <b id="spending_btc"></b> BTC leaving from <b id="spending_cnt"></b> outputs</span>
+		</div>
+	</div>
+	<div class="walbal-side">
+		<a href="/send" class="btn primary">Spend</a>
+		<label class="tgl"><input type="checkbox" id="show_mempol" onchange="show_mempool_clicked()"><i></i> Show unconfirmed</label>
+	</div>
+</div>
+
+<div class="walfmt">
+	<b>Addresses</b>
+	<div class="chips" title="All these addresses come from the same keys. If there is no address of the chosen type, the one from your wallet is shown.">
+		<label class="chip"><input type="radio" name="addr_format" value="base" onchange="addr_format_changed(this)"><span>As in the wallet</span></label>
+		<label class="chip" title="P2KH (needs raw public keys in the wallet)"><input type="radio" name="addr_format" value="p2kh" onchange="addr_format_changed(this)"><span>Legacy</span></label>
+		<label class="chip" title="P2SH-P2WPKH, backward compatible"><input type="radio" name="addr_format" value="p2sh" onchange="addr_format_changed(this)"><span>P2SH SegWit</span></label>
+		<label class="chip" title="P2WPKH"><input type="radio" name="addr_format" value="p2wpkh" onchange="addr_format_changed(this)"><span>SegWit</span></label>
+		<label class="chip" title="P2TAP (needs raw public keys in the wallet)"><input type="radio" name="addr_format" value="p2tap" onchange="addr_format_changed(this)"><span>Taproot</span></label>
+	</div>
+	<i id="wallet_min_warning" class="walminwarn" style="display:none" title="Modify MinValue in gocoin.conf to change it">
+	Only counting outputs of at least <b id="min_val_btc"></b> BTC</i>
+</div>
+<div class="tscroll">
+<table class="wal bord" id="walltab">
+<tr>
+<th align="left">Label
+<th align="left">Address
+<th align="right">Outputs
+<th align="right">Balance BTC
+</table>
 </div>
 </div>
 
-<div id="showwal" class="panel">
-<div class="panel-head walhead">
-	<h2>Wallet <span id="cur_wallet_name" class="walname"></span></h2>
-	<span title="Loading balance" id="loading_icon" class="spinner" style="display:none"></span>
-	<div class="panel-tools">
-		<label class="tgl"><input type="checkbox" id="show_mempol" onchange="show_mempool_clicked()"><i></i> Show unconfirmed</label>
-		<input type="button" value="Edit" onclick="edit_wallet()" class="btn-sm">
-	</div>
+<div id="nowal" class="walintro" style="display:none">
+	<h2>Add your first wallet</h2>
+	<p>Paste your public addresses to watch their balance and to prepare payments.
+	Private keys are never needed here, and the list is only stored in this browser.</p>
+	<button type="button" class="btn primary" onclick="new_wallet()">Add a wallet</button>
 </div>
-<div class="panel-body" style="padding-top:10px;padding-bottom:10px">
-	<div class="stat-row">
-		<span>balance <b id="total_btc" class="size120"></b> BTC</span>
-		<span>in <b id="unspent_outs"></b> outputs</span>
-		<span><a href="javascript:get_balance_zip()" title="Download the balance for gocoin's wallet tool">balance.zip</a></span>
-		<span id="arriving_info_id" style="display:none" class="unspent_plus">+ <b id="arriving_btc"></b> BTC arriving in <b id="arriving_cnt"></b> outputs</span>
-		<span id="spending_info_id" style="display:none" class="unspent_minus">− <b id="spending_btc"></b> BTC leaving from <b id="spending_cnt"></b> outputs</span>
-		<i id="wallet_min_warning" class="walminwarn" style="display:none;margin-left:auto" title="Modify MinValue in gocoin.conf to change it">
-		<img class="warning">Only counting outputs of at least <b id="min_val_btc"></b> BTC</i>
-	</div>
-</div>
-<div class="panel-body flush tscroll">
-<table class="wal bord" id="walltab">
-<tr>
-<th width="360" align="left" class="hand" onclick="at_click()"
-	title="Click to change address type displayed in this column (needs raw-pubkey wallet)">
-	Base address <span class="muted">(<span id="at_type_str"></span>)</span> ⇄
-<th align="left" width="100">Label
-<th align="right">Balance&nbsp;BTC
-<th width="20">
-<th align="left" width="330" class="hand" onclick="switch_segwit_p2sh()"
-	title="Click to change address type displayed in this column (for segwit version 0)">
-	Segwit v0 address <span class="muted">(<span id="p2sh_sw_mode_str"></span>)</span> ⇄
-<th width="40" align="right">Outs
-</table>
-</div>
-<div class="panel-foot">Click a label to edit it. Column headers marked ⇄ switch the address format shown.</div>
 </div>
 
 <div id="formwal" class="panel" style="display:none">
 <div class="panel-head walhead">
-	<h2>Edit wallet</h2>
+	<h2 id="formwal_title">Edit wallet</h2>
 	<div class="panel-tools">
 		<input type="button" value="Cancel" onclick="close_editor()" class="btn-sm">
 		<input type="button" value="Save wallet" onclick="save_web_wallet()" class="btn-sm primary">
@@ -578,10 +608,11 @@ function at_click() {
 <form method="post" id="wallet_edit_form" action="cfg" onsubmit="return false;" style="margin:0">
 <div class="panel-body">
 	<div class="field" style="margin-bottom:10px">
-		<label class="tgl"><input type="checkbox" id="allow_name_change" onchange="allow_name_change_clicked()"><i></i> Rename to</label>
+		<label class="tgl" id="rename_field" title="Saves the addresses as a wallet with another name"><input type="checkbox" id="allow_name_change" onchange="allow_name_change_clicked()"><i></i> Save under another name</label>
+		<label id="name_label" for="walletfname" style="display:none">Name</label>
 		<input type="text" disabled="true" id="walletfname" name="walletfname" value="" class="mono">
 	</div>
-	<textarea name="walletdata" id="walletdata" style="width:100%" rows="20" spellcheck="false">{WALLET_DATA}</textarea>
+	<textarea name="walletdata" id="walletdata" style="width:100%" rows="20" spellcheck="false" placeholder="address label">{WALLET_DATA}</textarea>
 	<p class="muted small" style="margin:8px 0 0">
 	Only list your wallet's <b>public addresses</b> here, one per line, optionally followed by a label.
 	Empty lines and lines starting with <b>#</b> are ignored.
@@ -591,12 +622,6 @@ function at_click() {
 </div>
 </form>
 </div>
-
-<form id="form_b" method="post" action="cfg" style="margin:0;text-align:center;display:none" onsubmit="return gc_confirm_submit(this, event, 'Disable the wallet functionality? It lowers memory usage and speeds up block processing.', {title:'Disable wallet', ok:'Disable'})">
-<input type="hidden" name="wallet" value="off">
-<input type="hidden" name="page" value="/wallet">
-<input type="submit" value="Disable wallet functionality for lower memory usage and faster block processing">
-</form>
 
 <script>
 if (typeof(localStorage.gocoinWallets)=="string") {
@@ -641,11 +666,12 @@ document.addEventListener('DOMContentLoaded', function() {
 	quick_switch_wallet() // this is to force loading wallet after loading
 })
 
-p2sh_sw_mode = (localStorage.getItem("wallet_segwit_p2sh")==="true")
-p2sh_sw_mode_changed()
-
-address_type = parseInt(localStorage.getItem("wallet_address_type")) || 0
-update_address_type()
+addr_format = localStorage.getItem("wallet_addr_format")
+if (["base", "p2kh", "p2wpkh", "p2sh", "p2tap"].indexOf(addr_format)==-1) {
+	// not chosen yet - follow the setting from the older versions
+	addr_format = ["base", "p2kh", "p2tap"][parseInt(localStorage.getItem("wallet_address_type")) || 0] || "base"
+}
+document.querySelector('input[name=addr_format][value='+addr_format+']').checked = true
 
 if (!server_mode) {
 	form_b.style.display = 'block'

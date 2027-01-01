@@ -9,7 +9,7 @@
 <pre id="rawdiv"></pre>
 </div><div id="fade" class="black_overlay"></div>
 <script>
-var addrbook_lab = "Address Book"
+var addrbook_lab = "Address book"
 
 var AvgOutputSize = 34
 
@@ -19,8 +19,10 @@ var witness_size = 0
 var non_segwit_cnt = 0
 var first_input_addr = ''
 var selected_cnt = 0
-var total_to_pay = 0
-var cur_but = null
+var close_abook = null // closes the currently open address book list
+var out_cnt = 0 // number of the recipients
+var unit = 'BTC' // the amounts are shown and typed in this unit, but always submitted in BTC
+var balance_request = null
 
 var wallet = new Array()
 var addrbook = new Array()
@@ -106,12 +108,8 @@ function show_input_tx() {
 function fetch_wallet_balance(name) {
 	var curr_wallet_raw = localStorage.getItem("gocoinWal_"+name)
 	auto_transalte_to_segwit = curr_wallet_raw.indexOf("SegWit") != -1
-	if (auto_transalte_to_segwit) {
-		auto_transalte_to_segwit_p2sh = curr_wallet_raw.indexOf("SegWit P2SH") != -1
-		if (!auto_transalte_to_segwit_p2sh) {
-			auto_transalte_to_segwit_tap = curr_wallet_raw.indexOf("SegWit Tap") != -1
-		}
-	}
+	auto_transalte_to_segwit_p2sh = curr_wallet_raw.indexOf("SegWit P2SH") != -1
+	auto_transalte_to_segwit_tap = !auto_transalte_to_segwit_p2sh && curr_wallet_raw.indexOf("SegWit Tap") != -1
 
 	wallet = parse_wallet(curr_wallet_raw)
 	var wallet_addr = new Array()
@@ -123,8 +121,12 @@ function fetch_wallet_balance(name) {
 	while (unspent.rows.length>1) {
 		unspent.deleteRow(1)
 	}
+	outcnt_val.value = 0
+	allcoins.checked = false
+	recalc_inputs()
 
-	var aj = ajax()
+	if (balance_request!=null)  balance_request.abort()
+	var aj = balance_request = ajax()
 	aj.onerror=function() {
 		console.log("onerror")
 	}
@@ -205,16 +207,46 @@ function fetch_wallet_balance(name) {
 				row.appendChild(inp)
 
 				td = row.insertCell(-1)
-				td.align = 'right'
-				td.innerText = row_number
+				td.align = 'center'
+				inp = document.createElement("input")
+				inp.id = "txout"+row_number
+				inp.type = "checkbox"
+				inp.name = "txout"+row_number
+				inp.onchange = recalc_inputs
+				td.appendChild(inp)
 
 				td = row.insertCell(-1)
-				td.align = 'right'
-				td.innerText = outs[i].block
+				td.className = 'hand bold'
+				td.title = 'Select all the coins with this label'
+				td["row_number"] = row_number
+				td.addEventListener('click', selectlabel)
+				td.innerText = outs[i].label
+				if (typeof(outs[i].msg)=='string' && outs[i].msg != '') {
+					var img = document.createElement("img")
+					img.src = "static/message.png"
+					img.title = outs[i].msg.substr(0,2)=='j0' ? ('*'+outs[i].msg.substr(2)) : outs[i].msg
+					img.alt = 'message'
+					img.className = 'hand'
+					img.style.marginLeft = '6px'
+					img.onclick = function(ev) {
+						ev.stopPropagation()
+						gc_alert(this.title, {title:"Message"})
+					}
+					td.appendChild(img)
+				}
 
 				td = row.insertCell(-1)
-				td.className = 'inpid hand'
-				td.innerText = outs[i].txid + ' - ' + outs[i].vout
+				td.className = 'hand coinadr'
+				td["row_number"] = row_number
+				td.addEventListener('click', selectadr)
+				td.classList.add(outs[i].type.toLowerCase())
+				td.innerText = outs[i].addr2
+				td.title = 'Select all the coins of this address' + (outs[i].addr2==outs[i].addr ? '' : ('\n' + outs[i].addr))
+
+				td = row.insertCell(-1)
+				td.className = 'inpid hand nw'
+				td.innerText = outs[i].txid.substr(0,8) + '…' + outs[i].txid.substr(56) + '-' + outs[i].vout
+				td.title = 'Show the transaction\n' + outs[i].txid + '-' + outs[i].vout
 				td["txid"] = outs[i].txid
 				td["vout"] = outs[i].vout
 				td["block"] = outs[i].block
@@ -222,46 +254,13 @@ function fetch_wallet_balance(name) {
 
 				td = row.insertCell(-1)
 				td.align = 'right'
+				td.className = 'muted'
+				td.innerText = outs[i].block
+
+				td = row.insertCell(-1)
+				td.align = 'right'
 				td.className = 'mono bold'
 				td.innerText = val2str_pad(outs[i].value,true)
-
-				td = row.insertCell(-1)
-				td.className = 'bold hand i'
-				td["row_number"] = row_number
-				td.addEventListener('click', selectadr)
-				td.classList.add(outs[i].type.toLowerCase())
-				td.innerText = outs[i].addr2
-				if (outs[i].addr2.length>45) {
-					td.classList.add("long_addr")
-				}
-				td.title = outs[i].addr
-
-				td = row.insertCell(-1)
-				td.className = 'hand'
-				td["row_number"] = row_number
-				td.addEventListener('click', selectlabel)
-				td.innerText = outs[i].label
-
-				td = row.insertCell(-1)
-				td.className = 'hand'
-				if (typeof(outs[i].msg)=='string' && outs[i].msg != '') {
-					var img = document.createElement("img")
-					img.src = "static/message.png"
-					img.title = outs[i].msg.substr(0,2)=='j0' ? ('*'+outs[i].msg.substr(2)) : outs[i].msg
-					img.alt = 'message'
-					img.className = 'hand'
-					img.onclick = function() { gc_alert(this.title, {title:"Message"}) }
-					td.appendChild(img)
-				}
-
-				td = row.insertCell(-1)
-				td.align = 'center'
-				var inp = document.createElement("input")
-				inp.id = "txout"+row_number
-				inp.type = "checkbox"
-				inp.name = "txout"+row_number
-				inp.onchange = recalc_inputs
-				td.appendChild(inp)
 			}
 
 			total_btc.innerText = val2str(totbtc)
@@ -283,7 +282,9 @@ function recalc_inputs() {
 	non_segwit_cnt = 0
 	first_input_addr = ''
 	for (var i=1; i<unspent.rows.length; i++) {
-		if (document.getElementById('txout'+i).checked) {
+		var picked = document.getElementById('txout'+i).checked
+		unspent.rows[i].classList.toggle('picked', picked)
+		if (picked) {
 			if (first_input_addr=='')  first_input_addr=unspent.rows[i].addr
 			selected_value += unspent.rows[i].value
 			selected_cnt++
@@ -295,10 +296,8 @@ function recalc_inputs() {
 		}
 	}
 
-	selval.innerText = (selected_value/1e8).toFixed(8)
 	selcnt.innerText = selected_cnt.toString()
-
-	paybut.disabled = (selected_cnt==0)
+	allcoins.checked = selected_cnt>0 && selected_cnt==unspent.rows.length-1
 
 	recalc_to_pay()
 }
@@ -320,101 +319,156 @@ function addr2outsize(ad) {
 }
 
 
-function recalc_to_pay() {
-	var el, v, fee, totsend=0
-	var butdisabled = false
-	var non_segwit_size = 10+ets_inputs // version + v_in + n_out + lock_time
+// returns the number of satoshis, or NaN
+function parse_amount(s) {
+	var m = /^(\d*)(?:\.(\d*))?$/.exec(s.trim())
+	var decimals = unit=='BTC' ? 8 : 5
+	if (m==null || !m[1] && !m[2] || (m[2]||'').length>decimals)  return Number.NaN
+	return parseInt(m[1]||'0')*Math.pow(10, decimals) + parseInt((m[2]||'').padEnd(decimals, '0'))
+}
 
-	fee = val2int(txfee.value)
+// satoshis to a string in the current unit
+function amount2str(v) {
+	return unit=='BTC' ? val2str(v) : val2str(1000*v)
+}
 
-	for (var idx=1; idx<outtab.rows.length-3; idx++) {
-		el = document.getElementById('out'+idx)
-		v = val2int(el.value)
-		if (isNaN(v)) {
-			el.classList.add('err')
-			butdisabled = true
-			document.getElementById('mbtc_out'+idx).value = ''
-		} else {
-			el.classList.remove('err')
-			totsend += v
-			document.getElementById('mbtc_out'+idx).value = val2str(1000*v)
-		}
-		var ad = document.getElementById('inadr'+idx).value
-		non_segwit_size += addr2outsize(ad)
+function unit_changed(el) {
+	var i, vals = []
+	for (i=1; i<=out_cnt; i++)  vals.push(parse_amount(document.getElementById('amount'+i).value))
+	var fee = parse_amount(fee_amount.value)
+	unit = el.value
+	for (i=1; i<=out_cnt; i++) {
+		if (!isNaN(vals[i-1]))  document.getElementById('amount'+i).value = amount2str(vals[i-1])
 	}
+	if (!isNaN(fee))  fee_amount.value = amount2str(fee)
+	recalc_to_pay()
+}
 
-	if (include_fee_output_in_size_calculation.checked) {
-		var ad = changeaddrsel.selectedIndex
-		if (ad!=0) {
-			ad = changeaddrsel.options[ad].value
-			non_segwit_size += addr2outsize(ad)
-		} else {
-			non_segwit_size += addr2outsize(first_input_addr)
-		}
-	}
-
-	var tx_size = non_segwit_size
-	if (witness_size>0) {
-		// segwit tx is 2 bytes longer, plus each non-segwit input uses one extra byte (0) in its segwit section
-		tx_size += 2+witness_size+non_segwit_cnt
-	}
-	var vsize = Math.floor((3*(non_segwit_size+1) + tx_size)/4)
-
-	ets.innerText = vsize
-
-	if (auto_adjust_fee.checked) {
-		var spb = parseFloat(spb_to_use.value)
-		if (isNaN(spb)) spb = 0
-		fee = Math.round(vsize*spb)
-		txfee.value = val2str(fee)
-	}
-
-	if (isNaN(fee)) {
-		txfee.classList.add('err')
-		butdisabled = true
-		txfee_mbtc.value = ''
-	} else {
-		txfee.classList.remove('err')
-		txfee_mbtc.value = val2str(1000*fee)
-	}
-
-	var chval = selected_value-totsend-fee
-	changeval.value = val2str(chval)
-	changeval_mbtc.value = val2str(1000*chval)
-	if (chval<0) {
-		changeval.className = "mono r negative"
-		butdisabled = true
-		include_fee_out_checkbox.classList.remove('err')
-	} else if (chval>0) {
-		changeval.className = "mono r positive"
-		if (!include_fee_output_in_size_calculation.checked) {
-			include_fee_out_checkbox.classList.add('err')
-		} else {
-			include_fee_out_checkbox.classList.remove('err')
-		}
-	} else {
-		changeval.className = "mono r"
-		if (include_fee_output_in_size_calculation.checked) {
-			include_fee_out_checkbox.classList.add('err')
-		} else {
-			include_fee_out_checkbox.classList.remove('err')
-		}
-	}
-
-	paybut.disabled = butdisabled
-
-	if (vsize<1 || isNaN(fee)) {
-		feeperbyte.innerText = '???'
-	} else {
-		feeperbyte.innerText = (fee/vsize).toFixed(1)
+// the same rules as in the node (see NewAddrFromString)
+function valid_destination(ad) {
+	try {
+		if (/^(bc|tb)1/i.test(ad))  return sw_decode(ad.substr(0,2).toLowerCase(), ad)!=null
+		var r = Base58.decode(ad)
+		if (r.length!=25)  return false
+		var n = sha256.update(sha256.update(r.slice(0, 21)).array()).array()
+		return n[0]==r[21] && n[1]==r[22] && n[2]==r[23] && n[3]==r[24]
+	} catch (e) {
+		return false
 	}
 }
 
+// outputs below this value are not relayed by the nodes (the same limits as in Bitcoin Core)
+function dust_limit(ad) {
+	return 3 * (addr2outsize(ad) + (/^(bc|tb)1/i.test(ad) ? 67 : 148)) // the output and the input needed to spend it
+}
+
+function recalc_to_pay() {
+	var fee, totsend=0
+	var todo = '' // the first thing that is still missing
+	var non_segwit_size = 10+ets_inputs // version + v_in + n_out + lock_time
+
+	if (selected_cnt==0)  todo = 'Choose the coins to spend.'
+
+	for (var idx=1; idx<=out_cnt; idx++) {
+		var amount = document.getElementById('amount'+idx)
+		var inadr = document.getElementById('inadr'+idx)
+		var v = parse_amount(amount.value)
+		var ad = inadr.value.trim()
+		var who = out_cnt>1 ? (' for recipient ' + idx) : ''
+		var bad_amount = amount.value.trim()!='' && !(v>0)
+		var bad_addr = ad!='' && !valid_destination(ad)
+
+		// complain only about what has been already typed in
+		amount.classList.toggle('err', bad_amount)
+		inadr.classList.toggle('err', bad_addr && document.activeElement!=inadr)
+		var problem = ''
+		if (bad_addr && document.activeElement!=inadr)  problem = 'This is not a valid bitcoin address. '
+		if (bad_amount)  problem += 'This is not a valid amount in ' + unit + '.'
+		document.getElementById('problem'+idx).innerText = problem
+
+		if (todo=='') {
+			if (ad=='')  todo = 'Enter the address' + who + '.'
+			else if (bad_addr)  todo = 'Check the address' + who + '.'
+			else if (!(v>0))  todo = 'Enter the amount' + who + '.'
+		}
+		if (v>0)  totsend += v
+		document.getElementById('adr'+idx).value = ad
+		document.getElementById('btc'+idx).value = v>0 ? val2str(v) : ''
+		non_segwit_size += addr2outsize(ad)
+	}
+
+	function vsize_of(non_segwit_size) {
+		var tx_size = non_segwit_size
+		if (witness_size>0) {
+			// segwit tx is 2 bytes longer, plus each non-segwit input uses one extra byte (0) in its segwit section
+			tx_size += 2+witness_size+non_segwit_cnt
+		}
+		return Math.floor((3*(non_segwit_size+1) + tx_size)/4)
+	}
+
+	var vsize = vsize_of(non_segwit_size)
+	var change_addr = changeaddrsel.selectedIndex>0 ? changeaddrsel.value : first_input_addr
+	var vsize_with_change = vsize_of(non_segwit_size + addr2outsize(change_addr))
+
+	var dust = dust_limit(change_addr)
+	var added_to_fee = 0
+
+	var auto = auto_adjust_fee.checked
+	fee_amount.readOnly = auto
+	spb_to_use.disabled = !auto
+	if (auto) {
+		var spb = parseFloat(spb_to_use.value)
+		if (isNaN(spb) || spb<0) {
+			fee = Number.NaN
+			fee_amount.value = ''
+		} else {
+			// have the change output only if it is worth sending, after paying for it
+			if (selected_value-totsend-Math.round(vsize_with_change*spb) >= dust)  vsize = vsize_with_change
+			fee = Math.round(vsize*spb)
+			if (vsize!=vsize_with_change && totsend>0) {
+				added_to_fee = Math.max(0, selected_value-totsend-fee)
+				fee += added_to_fee
+			}
+			fee_amount.value = amount2str(fee)
+		}
+		spb_to_use.classList.toggle('err', isNaN(fee))
+	} else {
+		fee = parse_amount(fee_amount.value)
+		if (selected_value-totsend-fee > 0)  vsize = vsize_with_change
+		spb_to_use.classList.remove('err')
+	}
+	ets.innerText = vsize
+	fee_amount.classList.toggle('err', !auto && isNaN(fee))
+	txfee.value = isNaN(fee) ? '' : val2str(fee)
+	if (todo=='' && isNaN(fee))  todo = auto ? 'Check the fee rate.' : 'Check the fee.'
+
+	var chval = selected_value-totsend-(isNaN(fee) ? 0 : fee)
+	var short_of = selected_cnt>0 && totsend>0 && chval<0
+
+	selval.innerText = amount2str(selected_value)
+	sum_send.innerText = amount2str(totsend)
+	sum_fee.innerText = isNaN(fee) ? '???' : amount2str(fee)
+	// until there is something to send, the change has no meaning
+	changeval.innerText = selected_cnt>0 && totsend>0 && chval>=0 ? amount2str(chval) : '–'
+	feeperbyte.innerText = (vsize<1 || isNaN(fee)) ? '???' : (fee/vsize).toFixed(1)
+
+	fee_note.className = 'small ' + (added_to_fee>0 ? 'muted' : 'walminwarn')
+	fee_note.innerText = added_to_fee>0 ? ('The fee includes ' + amount2str(added_to_fee) + ' ' + unit + ' of change that is too small to be sent.') :
+		(!auto && totsend>0 && chval>0 && chval<dust) ? ('The change is below ' + amount2str(dust) + ' ' + unit + ', so the nodes may not relay this transaction. Add it to the fee, or send less.') : ''
+
+	sumstat.className = 'sumstat' + (short_of ? ' bad' : todo=='' ? ' ok' : '')
+	sumstat.innerText = short_of ? (amount2str(-chval) + ' ' + unit + ' short. Choose more coins, or send less.') :
+		todo!='' ? todo : 'Ready. Sign it with the wallet tool after downloading.'
+
+	paybut.disabled = short_of || todo!=''
+
+	var us = document.getElementsByClassName('unitname')
+	for (var i=0; i<us.length; i++)  us[i].innerText = unit
+}
 
 function auto_adjust_fee_clicked() {
-	if (auto_adjust_fee.checked) {
-		recalc_to_pay()
-	}
+	recalc_to_pay()
+	if (!auto_adjust_fee.checked)  fee_amount.select()
 }
 
 function translate_address(t) {
@@ -440,8 +494,10 @@ function translate_address(t) {
 
 
 function open_address_book(idx) {
-	if (cur_but!=null) {
-		cur_but.click()
+	if (close_abook!=null) {
+		var was = close_abook.idx
+		close_abook()
+		if (was==idx) return
 	}
 
 	addrbook = parse_wallet(localStorage.getItem("gocoinAddressBook"))
@@ -455,17 +511,10 @@ function open_address_book(idx) {
 		}
 	} catch (ex) {}
 
-	var c = outtab.rows[idx].cells[1]
 	var inadr = document.getElementById('inadr'+idx)
-	var div = document.createElement("div")
-	c.style.position="realitive"
-	div.style.position="absolute"
-
 	var sel = document.createElement("select")
-	sel.style.width = '100%'
 	sel.className = 'abook'
-	sel.size = ADDR_LIST_SIZE
-
+	sel.size = Math.max(2, Math.min(addrbook.length, ADDR_LIST_SIZE)) // set before adding the options, or the first one gets selected
 	for (var i=0; i<addrbook.length; i++) {
 		var op = document.createElement("option")
 		var wpkh = ''
@@ -492,106 +541,89 @@ function open_address_book(idx) {
 		sel.add(op)
 	}
 
-	div.appendChild(sel)
-	c.appendChild(div)
+	if (addrbook.length==0) {
+		gc_alert("There are no addresses in the book yet. Use \"Edit address book\" to add them.", {title:"Address book"})
+		return
+	}
 
+	inadr.parentNode.appendChild(sel)
 	var but = document.getElementById("addrbook"+idx)
-	var prv_valu = but.value
-	var prv_oncl = but.onclick
 	but.value = "Close the list"
-	cur_but = but
-	but.onclick = sel.onchange = function() {
-		c.removeChild(div)
-		but.onclick = prv_oncl
-		if (sel.selectedIndex!=-1) {
-			inadr.value = sel.options[sel.selectedIndex].value
-			but.value = sel.options[sel.selectedIndex].addr_label
-		} else {
-			but.value = addrbook_lab
-		}
-		cur_but = null
+	close_abook = function() {
+		sel.remove()
+		but.value = addrbook_lab
+		close_abook = null
+	}
+	close_abook.idx = idx
+	sel.onchange = function() {
+		inadr.value = sel.options[sel.selectedIndex].value
+		close_abook()
+		reslab(idx)
 		recalc_to_pay()
 	}
 }
 
 
+// show the name of the recipient, if we know the address
 function reslab(idx) {
-	var val = document.getElementById("inadr"+idx).value
-	var but = document.getElementById("addrbook"+idx)
+	var val = document.getElementById("inadr"+idx).value.trim()
+	var who = document.getElementById("who"+idx)
+	who.innerText = ''
+	if (val=='') return
 	for (var i=0; i<addrbook.length; i++) {
-		if (val==addrbook[i].addr) {
-			but.value = addrbook[i].label
+		if (val==addrbook[i].addr || i>=basic_addrbook_len && val==translate_address(addrbook[i].addr)) {
+			who.innerText = addrbook[i].label
 			return
 		}
 	}
 	for (var i=0; i<wallet.length; i++) {
 		if (val==wallet[i].addr) {
-			but.value = wallet[i].label
+			who.innerText = wallet[i].label
 			return
 		}
 	}
-	but.value = addrbook_lab
 }
 
+function address_typed(idx) {
+	reslab(idx)
+	recalc_to_pay()
+}
 
-function del_last_output() {
-	if (outtab.rows.length<=5) {
-		gc_alert('You cannot remove the only output.')
-		return
+// the recipients must be numbered from 1, without gaps, so move the following ones up and remove the last
+function del_output(idx) {
+	if (close_abook!=null)  close_abook()
+	for (var i=idx; i<out_cnt; i++) {
+		document.getElementById('inadr'+i).value = document.getElementById('inadr'+(i+1)).value
+		document.getElementById('amount'+i).value = document.getElementById('amount'+(i+1)).value
+		reslab(i)
 	}
-	gc_confirm('Remove the last output?', {title:"Remove output", ok:"Remove"}).then(function(yes) {
-		if (!yes) return
-		outtab.deleteRow(outtab.rows.length-4)
-		recalc_to_pay()
-	})
+	document.getElementById('payto'+out_cnt).remove()
+	out_cnt--
+	outputs_changed()
+}
+
+function outputs_changed() {
+	document.getElementById('delout1').style.display = out_cnt==1 ? 'none' : ''
+	recalc_to_pay()
 }
 
 function add_new_output() {
-	var idx = outtab.rows.length-3
-	var val, c, r = outtab.insertRow(idx)
-
-	c = r.insertCell(-1)
-	c.className = 'muted nw'
-	c.innerHTML = 'Out #'+idx
-
-	c = r.insertCell(-1)
-	c.className = 'addrcell'
-	c.innerHTML = '<input type="text" id="inadr'+idx+'" name="adr'+idx+'" size="62" class="mono" placeholder="destination address" onkeyup="reslab('+idx+')" onchange="reslab('+idx+')">'
-	c.innerHTML += ' <input type="button" class="btn-sm btn-strong abbtn" value="'+
-		addrbook_lab+'" id="addrbook'+idx+'" onclick="open_address_book('+idx+')" tabindex="-1">'
-
-	// amount BTC
-	c = r.insertCell(-1)
-	c.setAttribute("align","right")
-	val = document.createElement('input')
-	val.type = 'text'
-	val.size = 13
-	val.id = 'out'+idx
-	val.name = 'btc'+idx
-	val.onchange = recalc_to_pay
-	val.onkeyup = recalc_to_pay
-	val.className = 'mono r'
-	val.setAttribute("autocomplete","off")
-	val.autoComplete = false
-	val.value = ''
-	c.appendChild(val)
-
-	// empty cell between BTC and mBTC
-	c = r.insertCell(-1)
-
-	// amount mBTC
-	c = r.insertCell(-1)
-	c.setAttribute("align","right")
-	val = document.createElement('input')
-	val.type = 'text'
-	val.size = 13
-	val.id = 'mbtc_out'+idx
-	val.className = 'mono r'
-	val.readOnly = true
-	val.tabIndex = -1
-	c.appendChild(val)
-
-	recalc_to_pay()
+	var idx = ++out_cnt
+	var div = document.createElement('div')
+	div.className = 'payto'
+	div.id = 'payto'+idx
+	div.innerHTML = '<input type="hidden" id="adr'+idx+'" name="adr'+idx+'"><input type="hidden" id="btc'+idx+'" name="btc'+idx+'">' +
+		'<div class="payto-row"><label class="lab" for="inadr'+idx+'">Pay to</label>' +
+		'<input type="text" id="inadr'+idx+'" class="mono adr" placeholder="bitcoin address" autocomplete="off" spellcheck="false"' +
+		' oninput="address_typed('+idx+')" onblur="recalc_to_pay()">' +
+		'<input type="button" class="btn-sm btn-strong" value="'+addrbook_lab+'" id="addrbook'+idx+'" onclick="open_address_book('+idx+')"></div>' +
+		'<div class="payto-row"><label class="lab" for="amount'+idx+'">Amount</label>' +
+		'<input type="text" id="amount'+idx+'" class="mono r" size="14" inputmode="decimal" autocomplete="off" placeholder="0.00" oninput="recalc_to_pay()">' +
+		'<span class="muted unitname"></span><span class="who" id="who'+idx+'"></span>' +
+		'<button type="button" class="act" id="delout'+idx+'" title="Remove this recipient" onclick="del_output('+idx+')"><img class="del" alt="">Remove</button></div>' +
+		'<div class="problem" id="problem'+idx+'"></div>'
+	outtab.appendChild(div)
+	outputs_changed()
 }
 
 function allchange(t) {
@@ -627,8 +659,6 @@ function selectlabel() {
 
 document.addEventListener('DOMContentLoaded', function() {
 	add_new_output()
-	txfee.onchange = recalc_to_pay
-	txfee.onkeyup = recalc_to_pay
 	// use avg_fee_spb value, but randomly modyfied by up to +/- 10%, for user's privacy
 	spb_to_use.value = Math.max(((Math.random()/5+0.9)*avg_fee_spb).toFixed(3).substr(0,7), 1.0)
 	recalc_inputs()
@@ -643,19 +673,22 @@ document.addEventListener('DOMContentLoaded', function() {
 function edit_address_book() {
 	addrr_book_div.style.display='block'
 	addrbook_cancel.style.display='inline-block'
-	addrbook_button.value = "Save Address Book"
+	addrbook_button.value = "Save address book"
 	addrbook_button.onclick = function() {save_address_book()}
 }
 
 function close_address_book() {
 	addrr_book_div.style.display='none'
 	addrbook_cancel.style.display='none'
-	addrbook_button.value = "Edit Address Book"
+	addrbook_button.value = "Edit address book"
 	addrbook_button.onclick = function() {edit_address_book()}
 }
 
 function save_address_book() {
 	localStorage.setItem("gocoinAddressBook", address_book.value)
+	addrbook = parse_wallet(address_book.value)
+	basic_addrbook_len = addrbook.length
+	for (var i=1; i<=out_cnt; i++)  reslab(i)
 	close_address_book()
 }
 
@@ -666,117 +699,103 @@ function cancel_address_book() {
 
 </script>
 
-<style>
-#outtab td { padding: 5px 6px; }
-#outtab .addrcell { position: relative; }
-#outtab .addrcell div { left: 6px; right: 6px; top: 100%; z-index: 20; }
-select.abook { border: 1px solid var(--line-2); border-radius: var(--radius-s); box-shadow: var(--shadow-lg); background: var(--surface); }
-select.abook option { padding: 3px 6px; }
-#include_fee_out_checkbox.err { border-radius: 4px; }
-</style>
-
 <form method="post" action="payment.zip" style="margin:0">
 <input type="hidden" id="outcnt_val" name="outcnt" value="">
+<input type="hidden" id="txfee" name="txfee" value="">
+
+<div class="spend">
+<div>
 
 <div class="panel">
-<div class="panel-head walhead">
-	<h2>Payment details</h2>
+<div class="panel-head">
+	<h2><span class="stepno">1</span>Choose coins</h2>
+	<select id="qswal" title="Wallet" onchange="quick_switch_wallet()"></select>
 	<div class="stat-row">
-		<span>selected <b id="selval">0.00000000</b> BTC</span>
-		<span>in <b id="selcnt">0</b> outputs</span>
+		<span><b id="total_btc"></b> BTC</span>
+		<span>in <b id="outs_cnt"></b> coins</span>
+	</div>
+	<i id="wallet_min_warning" class="walminwarn" style="display:none;margin-left:auto" title="Modify MinValue in gocoin.conf to change it">
+	Only coins of at least <b id="min_val_btc"></b> BTC</i>
+</div>
+<div class="coins">
+<table id="unspent" class="bord" width="100%">
+<tr>
+	<th width="36" style="text-align:center"><input type="checkbox" id="allcoins" onchange="allchange(this)" title="Select all">
+	<th>Label
+	<th>Address
+	<th>Transaction
+	<th align="right">Block
+	<th align="right">Value BTC
+</tr>
+<!--UTXOROW-->
+</table>
+</div>
+<div class="panel-foot">Click a label or an address to select all of its coins. Click a transaction to see it.</div>
+</div>
+
+<div class="panel" style="position:relative;z-index:2"> <!-- for the address book list to open over the next panel -->
+<div class="panel-head walhead">
+	<h2><span class="stepno">2</span>Recipients</h2>
+	<div class="chips" title="Unit of the amounts">
+		<label class="chip"><input type="radio" name="unit" value="BTC" onchange="unit_changed(this)" checked><span>BTC</span></label>
+		<label class="chip"><input type="radio" name="unit" value="mBTC" onchange="unit_changed(this)"><span>mBTC</span></label>
 	</div>
 	<div class="panel-tools">
 		<input id="addrbook_cancel" type="button" value="Cancel" onclick="cancel_address_book()" class="btn-sm" style="display:none">
 		<input id="addrbook_button" type="button" value="Edit address book" onclick="edit_address_book()" class="btn-sm">
 	</div>
 </div>
-
 <div id="addrr_book_div" class="panel-body" style="display:none;border-bottom:1px solid var(--line)">
 	<textarea id="address_book" style="width:100%" rows="12" spellcheck="false" placeholder="address label"></textarea>
 	<p class="muted small" style="margin:6px 0 0">One address per line, optionally followed by a label. Lines starting with # are ignored.</p>
 </div>
-
-<div class="panel-body flush tscroll">
-<table class="bord" id="outtab" style="width:100%">
-<tr>
-	<th>&nbsp;
-	<th>Pay to address
-	<th align="right">Amount BTC
-	<th>
-	<th align="right"><i>mBTC</i>
-</tr>
-
-<tr>
-	<td colspan="2">
-	<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-		<a href="javascript:add_new_output()" title="Add another output">+ add output</a>
-		<a href="javascript:del_last_output()" title="Remove last output">− remove last</a>
-		<span class="field" style="margin-left:auto" title="Transaction sequence number (default -3)"><label>Sequence</label>
-		<input type="text" name="tx_seq" id="tx_seq" class="mono r" size="8" value="-3"></span>
-		<span class="muted">Transaction fee</span>
-	</div>
-	<td class="r"><input type="text" id="txfee" name="txfee" size="13" class="mono r" value="0.0001">
-	<td class="small muted nw" title="Fee per byte" style="text-align:center"><b id="feeperbyte"></b><br>SPB
-	<td class="r"><input type="text" id="txfee_mbtc" size="13" class="mono r" readonly="readonly" tabindex="-1">
-</tr>
-
-<tr title="Transaction change">
-	<td class="muted">Change
-	<td><select name="change" style="width:100%" id="changeaddrsel" onchange="recalc_to_pay()">
-			<option value="">The first input's address</option>
-		</select>
-	<td class="r">
-	<input type="text" class="mono r" id="changeval" size="13" readonly="readonly" onclick="this.select()">
-	<td id="include_fee_out_checkbox" style="text-align:center"><input type="checkbox" id="include_fee_output_in_size_calculation" title="Include the change output in the size calculation" onchange="recalc_to_pay()">
-	<td class="r">
-	<input type="text" class="mono r" id="changeval_mbtc" size="13" readonly="readonly" tabindex="-1">
-</tr>
-
-<tr>
-	<td colspan="5">
-	<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0">
-		<label class="tgl"><input type="checkbox" title="auto adjust the fee" id="auto_adjust_fee" checked="checked" onchange="auto_adjust_fee_clicked()"><i></i> Auto-calculate the fee at</label>
-		<input type="text" id="spb_to_use" class="mono r" size="7" onchange="recalc_to_pay()"> <span class="muted">satoshis per byte</span>
-		<span style="margin-left:auto" class="muted">Estimated virtual size <b id="ets" style="color:var(--text)"></b> bytes</span>
-	</div>
-	<input type="submit" id="paybut" disabled="disabled" value="Download payment.zip" class="primary btn-block" style="margin-top:8px;padding:9px">
-	</td>
-</tr>
-</table>
-</div>
-<div class="panel-foot"><b>Note:</b> all the inputs selected below are combined into one transaction, regardless of the amounts entered above.</div>
+<div id="outtab"></div>
+<div class="panel-foot"><a href="javascript:add_new_output()">+ Add another recipient</a></div>
 </div>
 
 <div class="panel">
-<div class="panel-head">
-	<h2>Select inputs</h2>
-	<div class="field"><label>Wallet</label> <select id="qswal" onchange="quick_switch_wallet()"></select></div>
-	<div class="stat-row">
-		<span>balance <b id="total_btc"></b> BTC</span>
-		<span>in <b id="outs_cnt"></b> outputs</span>
+<div class="panel-head"><h2><span class="stepno">3</span>Fee and change</h2></div>
+<div class="panel-body">
+	<div class="formrow">
+		<span class="lab">Fee</span>
+		<input type="text" id="fee_amount" size="13" class="mono r" inputmode="decimal" autocomplete="off" oninput="recalc_to_pay()"> <span class="muted unitname"></span>
+		<label class="tgl" style="margin-left:14px"><input type="checkbox" id="auto_adjust_fee" checked="checked" onchange="auto_adjust_fee_clicked()"><i></i> Calculate at</label>
+		<input type="text" id="spb_to_use" class="mono r" size="7" inputmode="decimal" oninput="recalc_to_pay()"> <span class="muted">satoshis per byte</span>
 	</div>
-	<div class="panel-tools">
-		<i id="wallet_min_warning" class="walminwarn" style="display:none" title="Modify MinValue in gocoin.conf to change it">
-		<img class="warning">Only counting outputs of at least <b id="min_val_btc"></b> BTC</i>
+	<div class="formrow">
+		<label class="lab" for="changeaddrsel">Change goes to</label>
+		<select name="change" style="flex:1;min-width:0" id="changeaddrsel" onchange="recalc_to_pay()">
+			<option value="">The address of the first coin</option>
+		</select>
 	</div>
+	<details style="margin-top:14px">
+		<summary class="hand muted">Advanced</summary>
+		<div class="formrow" style="margin-top:12px">
+			<label class="lab" for="tx_seq">Sequence</label>
+			<input type="text" name="tx_seq" id="tx_seq" class="mono r" size="8" value="-3">
+			<span class="muted small">-3 lets you replace the transaction with a higher fee later (RBF), -1 or -2 makes it final</span>
+		</div>
+	</details>
 </div>
-<div class="panel-body flush tscroll">
-<table id="unspent" class="bord" width="100%">
-<tr>
-	<th width="20" align="right">#
-	<th width="40" align="right">Block
-	<th>TxID – vout
-	<th width="80" align="right">BTC value
-	<th colspan="2">Address
-	<th>&nbsp;
-	<th style="text-align:center"><input type="checkbox" onchange="allchange(this)" title="Select all">
-</tr>
-<!--UTXOROW-->
-</table>
-</div>
-<div class="panel-foot">Click an address to select all its outputs; click a label to select all outputs with that label. Click a TxID to see the transaction.</div>
 </div>
 
+</div>
+
+<div class="panel spend-sum">
+<div class="panel-head"><h2>Summary</h2><span class="muted unitname" style="margin-left:auto"></span></div>
+<div class="panel-body">
+	<div class="sumrow"><span>Selected coins: <span id="selcnt">0</span></span><b id="selval"></b></div>
+	<div class="sumrow"><span>Sending</span><b id="sum_send"></b></div>
+	<div class="sumrow"><span>Fee <span class="small">(<span id="feeperbyte"></span> <dfn data-term="spbfee">SPB</dfn>)</span></span><b id="sum_fee"></b></div>
+	<div class="sumrow tot"><span>Change</span><b id="changeval"></b></div>
+	<div id="fee_note"></div>
+	<div id="sumstat" class="sumstat" role="status"></div>
+	<input type="submit" id="paybut" disabled="disabled" value="Download payment.zip" class="primary btn-block" style="padding:10px">
+	<p class="muted small" style="margin:10px 0 0">Estimated size: <span id="ets"></span> virtual bytes. All the selected coins go into one transaction.</p>
+</div>
+</div>
+
+</div>
 </form>
 <script>
 
@@ -804,9 +823,11 @@ blno.addEventListener("lastblock", function(e) {
 qswal.addEventListener("loadwallet", function(e) {
 	fetch_wallet_balance(e.name)
 	build_change_list()
+	recalc_to_pay()
 })
 document.addEventListener('DOMContentLoaded', function() {
 	quick_switch_wallet() // this is to force loading wallet after loading
 	addrbook = parse_wallet(localStorage.getItem("gocoinAddressBook"))
+	basic_addrbook_len = addrbook.length
 })
 </script>
