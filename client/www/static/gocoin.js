@@ -665,7 +665,7 @@ const glossary = {
 	rbf   : ["RBF", "Replace by fee: an asterisk means that the sender may still replace it with another one, paying a higher fee."],
 	vms   : ["ms", "How long it took to verify the transaction, in thousandths of a second."],
 	sent  : ["Sent", "How many times we have sent the transaction / to how many peers we have announced it."],
-	txext : ["Extras", "For your own transactions: the things that you can do with them. For the others: the reason why the node does not relay it (if so)."],
+	txext : ["Extras", "The reason why the node does not relay the transaction (if so)."],
 
 	kwght : ["kWght", "Weight of the block, in thousands. A full block has 4000."],
 	kbytes: ["kBytes", "Size of the block, in thousands of bytes."],

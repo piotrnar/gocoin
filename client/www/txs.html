@@ -498,6 +498,13 @@ function show_txs2s(extrapar) {
 				c = row.insertCell(-1)
 				c.className ='txid'
 				c.innerHTML = txid
+				if (own) {
+					// not in the last column, as the table may be wider than the window
+					c.innerHTML += '<div class="txacts" onclick="event.stopPropagation()">' +
+						icon_button('src="static/send_once.png"', 'Send to one', 'Send this TX to one random peer', "send1tx_click('"+txid+"')") +
+						icon_button('src="static/send.png"', 'Send to all', 'Broadcast this TX', "sendtx_click('"+txid+"')") +
+						icon_button('class="del"', 'Remove', 'Remove this TX', "deltx_click('"+txid+"')") + '</div>'
+				}
 				c.id = txid
 				c.addEventListener('click', decode_tx, false)
 				c.style.cursor='pointer'
@@ -564,13 +571,7 @@ function show_txs2s(extrapar) {
 				c=row.insertCell(-1)
 				c.align='right'
 				c.setAttribute('nowrap', 'nowrap')
-				if (own) {
-					c.innerHTML = icon_button('src="static/send_once.png"', 'Send to one', 'Send this TX to one random peer', "send1tx_click('"+txid+"')") +
-						icon_button('src="static/send.png"', 'Send to all', 'Broadcast this TX', "sendtx_click('"+txid+"')") +
-						icon_button('class="del"', 'Remove', 'Remove this TX', "deltx_click('"+txid+"')")
-				} else {
-					c.innerHTML = xval(txs[i], 'blocked')
-				}
+				c.innerHTML = xval(txs[i], 'blocked')
 
 				if (own) {
 					row.classList.add('own')
