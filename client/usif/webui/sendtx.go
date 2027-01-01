@@ -186,6 +186,11 @@ func dl_payment(w http.ResponseWriter, r *http.Request) {
 			tx.TxOut = append(tx.TxOut, outs...)
 		}
 
+		// Do the rest with the main thread unlocked, as it may need to download txs from the web.
+		// Mind that the SegWit programs of the addresses in thisbal point to the UTXO memory, so they
+		// must not be used from now on (the text form of the addresses is fine).
+		unlock_main_thread()
+
 		buf := new(bytes.Buffer)
 		zi := zip.NewWriter(buf)
 
@@ -219,7 +224,6 @@ func dl_payment(w http.ResponseWriter, r *http.Request) {
 		fz.Write([]byte(hex.EncodeToString(tx.Serialize())))
 
 		zi.Close()
-		unlock_main_thread()
 		w.Header()["Content-Type"] = []string{"application/zip"}
 		w.Write(buf.Bytes())
 		return
