@@ -257,6 +257,29 @@ func TestCalcMerkle(t *testing.T) {
 	if res, mut := CalcMerkle(m); !bytes.Equal(res, exp[:]) || !mut {
 		t.Fatal("mutation not detected")
 	}
+
+	// big enough to be split between parallel tasks
+	for _, n := range []int{255, 256, 257, 1000, 4097, 5001} {
+		big := make([][32]byte, n)
+		for i := range big {
+			big[i] = Sha2Sum([]byte{byte(i), byte(i >> 8)})
+		}
+		level := append([][32]byte{}, big...)
+		for len(level) > 1 {
+			var next [][32]byte
+			for i := 0; i < len(level); i += 2 {
+				next = append(next, pair(level[i], level[min(i+1, len(level)-1)]))
+			}
+			level = next
+		}
+		if res, mut := CalcMerkle(big); !bytes.Equal(res, level[0][:]) || mut {
+			t.Fatal("wrong merkle root of", n, "txs")
+		}
+		big[n&^1-1] = big[n&^1-2]
+		if _, mut := CalcMerkle(big); !mut {
+			t.Fatal("mutation not detected in", n, "txs")
+		}
+	}
 }
 
 // TestNewTxTruncated checks that a truncated tx is refused, also when the buffer has some more data after its end.

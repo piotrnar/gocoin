@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/piotrnar/gocoin/lib/others/memory"
+	"github.com/piotrnar/gocoin/lib/others/sys"
+	"github.com/piotrnar/gocoin/lib/utxo"
 )
 
 // plainBal is a balance in a form that is easy to compare
@@ -128,6 +130,69 @@ func TestAddrMap(t *testing.T) {
 	for _, m := range maps {
 		if m.index.Count() != 0 || m.index.Bytes() != 0 {
 			t.Error("index not freed")
+		}
+	}
+}
+
+// testParallelRecs makes UTXO records paying to random addresses, some of them used many times.
+func testParallelRecs(cnt, addrs int) (recs []*utxo.UtxoRec) {
+	rnd := rand.New(rand.NewSource(1))
+	scripts := make([][]byte, addrs)
+	for i := range scripts {
+		scripts[i] = append([]byte{0, 20}, make([]byte, 20)...) // P2WPKH
+		rnd.Read(scripts[i][2:])
+	}
+	for i := 0; i < cnt; i++ {
+		rec := &utxo.UtxoRec{}
+		rnd.Read(rec.TxID[:])
+		for j := 0; j < 3; j++ {
+			scr := scripts[rnd.Intn(addrs)]
+			if rnd.Intn(4) == 0 {
+				scr = scripts[rnd.Intn(3)] // enough outputs to use a map
+			}
+			rec.Outs = append(rec.Outs, &utxo.UtxoTxOut{Value: 1e8 + uint64(rnd.Intn(1e6)), PKScr: scr})
+		}
+		recs = append(recs, rec)
+	}
+	return
+}
+
+// TestParallelNotify checks that changing the balances from many goroutines gives the same result as from one.
+func TestParallelNotify(t *testing.T) {
+	setupTest(t)
+	useMapCnt = 50
+	recs := testParallelRecs(20000, 5000)
+	del := []bool{true, false, true}
+
+	allBalances = newTestMaps()
+	for _, rec := range recs {
+		TxNotifyAdd(rec)
+	}
+	for _, rec := range recs[:len(recs)/2] {
+		TxNotifyDel(rec, del)
+	}
+	expected := allBalances
+
+	allBalances = newTestMaps()
+	sys.Parallel(len(recs), 32, 64, func(from, to int) {
+		for _, rec := range recs[from:to] {
+			TxNotifyAdd(rec)
+		}
+	})
+	sys.Parallel(len(recs)/2, 32, 64, func(from, to int) {
+		for _, rec := range recs[from:to] {
+			TxNotifyDel(rec, del)
+		}
+	})
+	for i := range expected {
+		want, got := plain(expected[i]), plain(allBalances[i])
+		for k, w := range want { // when an address starts using a map depends on the order
+			if g := got[k]; g.value != w.value || !slices.Equal(g.unsp, w.unsp) {
+				t.Fatal("balance mismatch", IDX2SYMB[i], k)
+			}
+		}
+		if len(want) != len(got) {
+			t.Fatal("number of addresses", IDX2SYMB[i], len(got), len(want))
 		}
 	}
 }

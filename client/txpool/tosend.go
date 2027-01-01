@@ -20,6 +20,10 @@ var (
 	TransactionsToSendSize   uint64
 	TransactionsToSendWeight uint64
 
+	// The wtxids of all TransactionsToSend, in a random order. Compact blocks need to go through all of them quickly,
+	// while getting them via the map takes over 50ms for a big mempool, as almost each one is a CPU cache miss.
+	WTxIDsToSend []WTxIDToSend
+
 	// All the outputs that are currently spent in TransactionsToSend:
 	// Each record is indexed by 64-bit-coded(TxID:Vout) and points to list of txs (from T2S)
 	SpentOutputs map[uint64]btc.BIDX
@@ -36,6 +40,11 @@ var (
 	ResortingSinceLastRedoWhen  time.Time
 )
 
+type WTxIDToSend struct {
+	WTxID [32]byte
+	*OneTxToSend
+}
+
 type OneTxToSend struct {
 	Firstseen, Lastseen, Lastsent time.Time
 	*btc.Tx
@@ -49,10 +58,26 @@ type OneTxToSend struct {
 	Invsentcnt, SentCnt uint32
 	MemInputCnt         uint32
 	Footprint           uint32
+	wtxidsIdx           uint32
 	Blocked             byte // if non-zero, it gives you the reason why this tx has not been routed
 	sortFinger          bool // set if the tx is in sortFingers
 	Local               bool
 	Final               bool // if true RFB will not work on it
+}
+
+// wtxidsAdd must be called for each tx added to TransactionsToSend. It sets wtxidsIdx to its place in WTxIDsToSend.
+func (t2s *OneTxToSend) wtxidsAdd() {
+	t2s.wtxidsIdx = uint32(len(WTxIDsToSend))
+	WTxIDsToSend = append(WTxIDsToSend, WTxIDToSend{WTxID: t2s.WTxID().Hash, OneTxToSend: t2s})
+}
+
+// wtxidsDel must be called for each tx deleted from TransactionsToSend
+func (t2s *OneTxToSend) wtxidsDel() {
+	last := len(WTxIDsToSend) - 1
+	WTxIDsToSend[t2s.wtxidsIdx] = WTxIDsToSend[last]
+	WTxIDsToSend[t2s.wtxidsIdx].wtxidsIdx = t2s.wtxidsIdx
+	WTxIDsToSend[last] = WTxIDToSend{} // let the tx be freed
+	WTxIDsToSend = WTxIDsToSend[:last]
 }
 
 func (t2s *OneTxToSend) Add(bidx btc.BIDX) {
@@ -61,6 +86,7 @@ func (t2s *OneTxToSend) Add(bidx btc.BIDX) {
 	}
 	t2s.Footprint = uint32(t2s.SysSize())
 	TransactionsToSend[bidx] = t2s
+	t2s.wtxidsAdd()
 	wtxRemember(t2s.Tx)
 	TransactionsToSendWeight += uint64(t2s.Weight())
 	TransactionsToSendSize += uint64(t2s.Footprint)
@@ -154,6 +180,7 @@ func (tx *OneTxToSend) Delete(with_children bool, reason byte) {
 	}
 
 	delete(TransactionsToSend, tx.Hash.BIdx())
+	tx.wtxidsDel()
 	wtxForget(tx.Tx)
 
 	if !FeePackagesDirty && len(tx.inPackages) != 0 {
@@ -433,6 +460,7 @@ func (tx *OneTxToSend) SPB() float64 {
 
 func InitTransactionsToSend() {
 	TransactionsToSend = make(map[btc.BIDX]*OneTxToSend)
+	WTxIDsToSend = nil
 	TransactionsToSendSize = 0
 	TransactionsToSendWeight = 0
 	SpentOutputs = make(map[uint64]btc.BIDX, 10e3)

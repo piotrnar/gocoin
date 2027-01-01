@@ -41,7 +41,7 @@ type OneAllAddrBal struct {
 
 var (
 	allBalances [IDX_CNT]*addrMap // all nil when the wallet is off
-	accessMutex sync.Mutex
+	accessMutex sync.RWMutex // locked for reading only to change the balances - see addrMap.mutex
 	useMapCnt   int
 
 	errNoAddress = errors.New("balance rec not found")
@@ -103,7 +103,11 @@ func for_each_out(tx *utxo.UtxoRec, cb func(idx int, uidx OneAddrIndex, value ui
 
 func NewUTXO(tx *utxo.UtxoRec) {
 	for_each_out(tx, func(idx int, uidx OneAddrIndex, value uint64, inp OneAllAddrInp) {
-		allBalances[idx].add(uidx, value, inp)
+		m := allBalances[idx]
+		mut := m.addrMutex(uidx)
+		mut.Lock()
+		m.add(uidx, value, inp)
+		mut.Unlock()
 	})
 }
 
@@ -119,25 +123,30 @@ func all_del_utxos(tx *utxo.UtxoRec, outs []bool) {
 			continue
 		}
 		binary.LittleEndian.PutUint32(nr[utxo.UtxoIdxLen:], uint32(vout))
-		if er := allBalances[idx].del(uidx, out.Value, nr); er != nil {
+		m := allBalances[idx]
+		mut := m.addrMutex(uidx)
+		mut.Lock()
+		er := m.del(uidx, out.Value, nr)
+		mut.Unlock()
+		if er != nil {
 			fmt.Println("ERROR:", er.Error(), "for", btc.NewAddrFromPkScript(out.PKScr, common.CFG.Testnet).String(),
 				btc.NewUint256(tx.TxID[:]).String(), vout, btc.UintToBtc(out.Value))
 		}
 	}
 }
 
-// TxNotifyAdd is called while accepting the block (from the chain's thread).
+// TxNotifyAdd is called while accepting the block (from many goroutines at once).
 func TxNotifyAdd(tx *utxo.UtxoRec) {
-	accessMutex.Lock()
+	accessMutex.RLock()
 	NewUTXO(tx)
-	accessMutex.Unlock()
+	accessMutex.RUnlock()
 }
 
-// TxNotifyDel is called while accepting the block (from the chain's thread).
+// TxNotifyDel is called while accepting the block (from many goroutines at once).
 func TxNotifyDel(tx *utxo.UtxoRec, outs []bool) {
-	accessMutex.Lock()
+	accessMutex.RLock()
 	all_del_utxos(tx, outs)
-	accessMutex.Unlock()
+	accessMutex.RUnlock()
 }
 
 // Call the cb function for each unspent record

@@ -248,6 +248,8 @@ func TestUndoAfterReorgAndCrash(t *testing.T) {
 	// the files must not stay there forever
 	db.UnwindBufLen = 10
 	commit(db, 12, 0x12, 0, 20)
+	db.undoSync.Lock() // they get removed in the background
+	db.undoSync.Unlock()
 	if files, _ := os.ReadDir(db.dir_undo); len(files) != 2 || files[0].Name() != "1" || files[1].Name() != "12" {
 		t.Error("old undo files not removed:", files)
 	}
@@ -284,5 +286,31 @@ func TestUTXOStats(t *testing.T) {
 				t.Errorf("compressed: %t - expected %q in:\n%s", compressed, exp, s)
 			}
 		}
+	}
+}
+
+// TestSaveWaitsForUndoFile checks that UTXO.db never gets to the disk before the undo file of its last block.
+func TestSaveWaitsForUndoFile(t *testing.T) {
+	useAllocator(t)
+	dir := t.TempDir() + string(os.PathSeparator)
+	db := NewUnspentDb(&NewUnspentOpts{Dir: dir, Rescan: true})
+	chg := &BlockChanges{Height: 1, UndoData: make(map[[32]byte]*UtxoRec)}
+	db.CommitBlockTxs(chg, bytes.Repeat([]byte{1}, 32))
+	if er := db.CanUndo(); er != nil {
+		t.Fatal("the undo file must be there when the block is commited:", er)
+	}
+
+	db.undoSync.Lock() // as if the file was still getting flushed
+	db.HurryUp()
+	db.Save()
+	db.writingDone.Wait()
+	time.Sleep(50 * time.Millisecond)
+	if _, er := os.Stat(dir + "UTXO.db"); er == nil {
+		t.Error("UTXO.db saved before the undo file")
+	}
+	db.undoSync.Unlock()
+	db.lastFileClosed.Wait()
+	if _, er := os.Stat(dir + "UTXO.db"); er != nil {
+		t.Error("UTXO.db not saved:", er)
 	}
 }

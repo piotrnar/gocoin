@@ -353,8 +353,10 @@ func MempoolLoad() bool {
 	}
 
 	TransactionsToSend = make(map[btc.BIDX]*OneTxToSend, len(list))
+	WTxIDsToSend = make([]WTxIDToSend, 0, len(list)+len(list)/4)
 	for _, t2s = range list {
 		TransactionsToSend[t2s.Hash.BIdx()] = t2s
+		t2s.wtxidsAdd()
 		wtxRemember(t2s.Tx)
 		TransactionsToSendSize += uint64(t2s.Footprint)
 		TransactionsToSendWeight += uint64(t2s.Weight())

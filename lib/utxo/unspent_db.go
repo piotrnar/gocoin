@@ -118,6 +118,7 @@ type UnspentDB struct {
 	sync.Mutex
 	DirtyDB             sys.SyncBool
 	WritingInProgress   sys.SyncBool
+	undoSync            sync.Mutex // locked when the last undo file is being written or flushed to the disk
 	UnwindBufLen        uint32
 	CurrentHeightOnDisk uint32
 	LastBlockHeight     uint32
@@ -586,6 +587,8 @@ func (db *UnspentDB) writeFile(fname string, hdr []byte, data <-chan []byte, buf
 		}
 	}
 	if er == nil && !abort {
+		db.undoSync.Lock() // wait for the undo file of this block
+		db.undoSync.Unlock()
 		syncDir(db.dir_undo) // we may need the undo files after starting from this UTXO.db
 		if er = os.Rename(fname, db.dir_utxo+"UTXO.db"); er == nil {
 			db.db_file_corrupt.Clr()
@@ -610,19 +613,32 @@ func syncDir(dir string) {
 	}
 }
 
-// writeFileSync is like os.WriteFile, but returns only after the data has been stored on the disk.
-func writeFileSync(fname string, data []byte) (er error) {
-	f, er := os.Create(fname)
+// syncFile makes sure that the content of the file is stored on the disk.
+func syncFile(fname string) (er error) {
+	f, er := os.OpenFile(fname, os.O_RDWR, 0) // Windows needs the write access for it
 	if er != nil {
 		return
 	}
-	if _, er = f.Write(data); er == nil {
-		er = f.Sync()
-	}
+	er = f.Sync()
 	if e := f.Close(); er == nil {
 		er = e
 	}
 	return
+}
+
+// removeOldUndo removes the undo file that is not needed anymore, after commiting a block at the given height.
+func (db *UnspentDB) removeOldUndo(height uint32, undone bool) {
+	if height <= db.UnwindBufLen {
+		return
+	}
+	old_fn := fmt.Sprint(db.dir_undo, height-db.UnwindBufLen)
+	os.Remove(old_fn)
+	if undone { // never the case when syncing the chain, as this takes a while
+		files, _ := filepath.Glob(old_fn + "-*") // see undoneFileName()
+		for _, f := range files {
+			os.Remove(f)
+		}
+	}
 }
 
 // CommitBlockTxs commits the given add/del transactions to UTXO and Unwind DBs.
@@ -652,12 +668,24 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 				os.MkdirAll(db.dir_undo, 0770)
 				db.undo_dir_created = true
 			}
-			er := writeFileSync(db.dir_undo+"tmp", bu.Bytes())
+			db.undoSync.Lock() // the previous file must be closed before we can replace it (on Windows)
+			er := os.WriteFile(db.dir_undo+"tmp", bu.Bytes(), 0666)
 			if er == nil {
 				er = os.Rename(db.dir_undo+"tmp", undo_fn)
 			}
 			if er != nil {
+				db.undoSync.Unlock()
 				fmt.Println("ERROR: undo file for block", changes.Height, "not saved:", er.Error())
+			} else {
+				// Flushing takes a while (over 20ms on a Mac) and the file must be on the disk only before UTXO.db
+				// of this (or a higher) block gets there, so do not hold up the block - writeFile() will wait for it.
+				go func() {
+					defer db.undoSync.Unlock()
+					if er := syncFile(undo_fn); er != nil {
+						fmt.Println("ERROR: undo file for block", changes.Height, "not flushed:", er.Error())
+					}
+					db.removeOldUndo(changes.Height, true) // looking for the files also takes a while
+				}()
 			}
 			wg.Done()
 		}()
@@ -671,15 +699,8 @@ func (db *UnspentDB) CommitBlockTxs(changes *BlockChanges, blhash []byte) (e err
 	copy(db.LastBlockHash, blhash)
 	db.LastBlockHeight = changes.Height
 
-	if changes.Height > db.UnwindBufLen {
-		old_fn := fmt.Sprint(db.dir_undo, changes.Height-db.UnwindBufLen)
-		os.Remove(old_fn)
-		if changes.UndoData != nil { // never the case when syncing the chain, as this takes a while
-			files, _ := filepath.Glob(old_fn + "-*") // see undoneFileName()
-			for _, f := range files {
-				os.Remove(f)
-			}
-		}
+	if changes.UndoData == nil { // otherwise it is done after flushing the undo file
+		db.removeOldUndo(changes.Height, false)
 	}
 
 	db.DirtyDB.Set()
@@ -824,6 +845,8 @@ func (db *UnspentDB) UndoBlockTxs(bl *btc.Block, newhash []byte) {
 
 	// do not remove the undo file - we may need it again, if the node does not get closed properly
 	if undone_fn := db.undoneFileName(); undo_fn != undone_fn {
+		db.undoSync.Lock() // it may still be getting flushed to the disk, under its current name
+		defer db.undoSync.Unlock()
 		if er = os.Rename(undo_fn, undone_fn); er != nil {
 			fmt.Println("ERROR: undo file not kept:", er.Error())
 		}

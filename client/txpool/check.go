@@ -144,6 +144,16 @@ func checkMempoolTxs() (dupa int) {
 			fmt.Println(dupa, "SpentOutput", btc.BIdxString(so), "does not have tx in mempool")
 		}
 	}
+	if len(WTxIDsToSend) != len(TransactionsToSend) {
+		dupa++
+		fmt.Println(dupa, "WTxIDsToSend length mismatch", len(WTxIDsToSend), len(TransactionsToSend))
+	}
+	for i, rec := range WTxIDsToSend {
+		if int(rec.wtxidsIdx) != i || rec.WTxID != rec.OneTxToSend.WTxID().Hash || TransactionsToSend[rec.Hash.BIdx()] != rec.OneTxToSend {
+			dupa++
+			fmt.Println(dupa, "WTxIDsToSend record", i, "does not match tx", rec.Hash.String(), rec.wtxidsIdx)
+		}
+	}
 	if spent_cnt != len(SpentOutputs) {
 		dupa++
 		fmt.Println(dupa, "SpentOutputs length mismatch", spent_cnt, len(SpentOutputs))

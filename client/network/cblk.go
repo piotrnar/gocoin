@@ -15,6 +15,7 @@ import (
 	"github.com/piotrnar/gocoin/lib/btc"
 	"github.com/piotrnar/gocoin/lib/chain"
 	"github.com/piotrnar/gocoin/lib/others/siphash"
+	"github.com/piotrnar/gocoin/lib/others/sys"
 )
 
 var (
@@ -35,7 +36,11 @@ func ShortIDToU64(d []byte) uint64 {
 }
 
 func (col *CmpctBlockCollector) Assemble() []byte {
-	bdat := new(bytes.Buffer)
+	size := len(col.Header) + 9
+	for _, txd := range col.Txs {
+		size += len(txd.([]byte))
+	}
+	bdat := bytes.NewBuffer(make([]byte, 0, size))
 	bdat.Write(col.Header)
 	btc.WriteVlen(bdat, uint64(len(col.Txs)))
 	for _, txd := range col.Txs {
@@ -196,6 +201,32 @@ func hexHead(pl []byte) string {
 		return fmt.Sprint(hex.EncodeToString(pl[:max_len]), "... (", len(pl), " bytes)")
 	}
 	return hex.EncodeToString(pl)
+}
+
+type shortIDMatch struct {
+	sid uint64
+	tx  *txpool.OneTxToSend
+}
+
+// matchShortIDs finds all the mempool's txs that have their short IDs in the given map.
+// Make sure to call it with locked TxMutex.
+func matchShortIDs(k0, k1 uint64, shortids map[uint64][]byte) (found []shortIDMatch) {
+	var mut sync.Mutex
+	all := txpool.WTxIDsToSend
+	found = make([]shortIDMatch, 0, len(shortids))
+	sys.Parallel(len(all), 2048, 2048, func(from, to int) {
+		var res []shortIDMatch
+		for i := from; i < to; i++ {
+			sid := siphash.Hash(k0, k1, all[i].WTxID[:]) & 0xffffffffffff
+			if _, ok := shortids[sid]; ok {
+				res = append(res, shortIDMatch{sid: sid, tx: all[i].OneTxToSend})
+			}
+		}
+		mut.Lock()
+		found = append(found, res...)
+		mut.Unlock()
+	})
+	return
 }
 
 func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
@@ -360,24 +391,15 @@ func (c *OneConnection) ProcessCmpctBlock(cmd *BCmsg) {
 		}
 	}()
 
-	for _, v := range txpool.TransactionsToSend {
-		var hash2take *btc.Uint256
-		if c.Node.SendCmpctVer == 2 {
-			hash2take = v.Tx.WTxID()
-		} else {
-			hash2take = &v.Tx.Hash
+	for _, m := range matchShortIDs(col.K0, col.K1, shortids) {
+		if shortids[m.sid] != nil {
+			common.CountSafe("ShortIDSame")
+			fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "Same short ID - abort")
+			c.fetchFullBlock()
+			return
 		}
-		sid := siphash.Hash(col.K0, col.K1, hash2take.Hash[:]) & 0xffffffffffff
-		if ptr, ok := shortids[sid]; ok {
-			if ptr != nil {
-				common.CountSafe("ShortIDSame")
-				fmt.Println(c.ConnID, c.PeerAddr.Ip(), c.Node.Agent, "Same short ID - abort")
-				c.fetchFullBlock()
-				return
-			}
-			shortids[sid] = v.Raw
-			cnt_found++
-		}
+		shortids[m.sid] = m.tx.Raw
+		cnt_found++
 	}
 
 	for _, v := range txpool.TransactionsRejected {

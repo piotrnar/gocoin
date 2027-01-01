@@ -27,6 +27,16 @@ type addrMap struct {
 	mem   *memory.Allocator // shared between all the types
 	index *utxo.KeyIndex
 	big   map[OneAddrIndex]*OneAllAddrBal // these have unspMap
+
+	// When a block is being accepted, many goroutines change the balances at once (with accessMutex locked for
+	// reading), so each one must lock the mutex of its address. Having accessMutex locked for writing is enough otherwise.
+	mutex    [utxo.MapsCnt]paddedMutex // index is the first byte of the key, same as for the tables of KeyIndex
+	bigMutex sync.Mutex                // only for accessing the big map, but not the records from it
+}
+
+type paddedMutex struct {
+	sync.Mutex
+	_ [56]byte // keep each mutex in a different line of the CPU's cache
 }
 
 const (
@@ -95,11 +105,34 @@ func (m *addrMap) remove(rec *memory.Rec) {
 	m.mem.Free(rec)
 }
 
+// addrMutex returns the mutex that protects the given address.
+func (m *addrMap) addrMutex(key OneAddrIndex) *sync.Mutex {
+	return &m.mutex[byte(key)].Mutex
+}
+
+func (m *addrMap) getBig(key OneAddrIndex) (b *OneAllAddrBal) {
+	m.bigMutex.Lock()
+	b = m.big[key]
+	m.bigMutex.Unlock()
+	return
+}
+
+// setBig removes the address if b is nil.
+func (m *addrMap) setBig(key OneAddrIndex, b *OneAllAddrBal) {
+	m.bigMutex.Lock()
+	if b != nil {
+		m.big[key] = b
+	} else {
+		delete(m.big, key)
+	}
+	m.bigMutex.Unlock()
+}
+
 // add adds an unspent output to the address.
 func (m *addrMap) add(key OneAddrIndex, value uint64, inp OneAllAddrInp) {
 	rec := m.index.Get(keyBytes(key))
 	if rec == nil {
-		if b := m.big[key]; b != nil {
+		if b := m.getBig(key); b != nil {
 			b.Value += value
 			b.unspMap[inp] = struct{}{}
 			return
@@ -118,7 +151,7 @@ func (m *addrMap) add(key OneAddrIndex, value uint64, inp OneAllAddrInp) {
 			b.unspMap[v] = struct{}{}
 		}
 		b.unspMap[inp] = struct{}{}
-		m.big[key] = b
+		m.setBig(key, b)
 		m.remove(rec)
 		return
 	}
@@ -131,7 +164,7 @@ func (m *addrMap) add(key OneAddrIndex, value uint64, inp OneAllAddrInp) {
 func (m *addrMap) del(key OneAddrIndex, value uint64, inp OneAllAddrInp) error {
 	rec := m.index.Get(keyBytes(key))
 	if rec == nil {
-		b := m.big[key]
+		b := m.getBig(key)
 		if b == nil {
 			return errNoAddress
 		}
@@ -140,7 +173,7 @@ func (m *addrMap) del(key OneAddrIndex, value uint64, inp OneAllAddrInp) error {
 		}
 		delete(b.unspMap, inp)
 		if len(b.unspMap) == 0 {
-			delete(m.big, key)
+			m.setBig(key, nil)
 		} else {
 			b.Value -= value
 		}

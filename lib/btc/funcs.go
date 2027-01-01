@@ -2,7 +2,6 @@ package btc
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -11,6 +10,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/piotrnar/gocoin/lib/others/sys"
 )
 
 func allzeros(b []byte) bool {
@@ -142,23 +143,25 @@ func VULe(b []byte) (le uint64, var_int_siz int) {
 }
 
 func CalcMerkle(mtr [][32]byte) (res []byte, mutated bool) {
-	var j, i2 int
-	var buf [64]byte
+	var j int
 	for siz := len(mtr); siz > 1; siz = (siz + 1) / 2 {
-		for i := 0; i < siz; i += 2 {
-			if i+1 < siz-1 {
-				i2 = i + 1
-			} else {
-				i2 = siz - 1
-			}
-			if i != i2 && bytes.Equal(mtr[j+i][:], mtr[j+i2][:]) {
+		for i := j; i+1 < j+siz; i += 2 {
+			if mtr[i] == mtr[i+1] {
 				mutated = true
 			}
-			copy(buf[:32], mtr[j+i][:])
-			copy(buf[32:], mtr[j+i2][:])
-			sum := sha256.Sum256(buf[:])
-			mtr = append(mtr, sha256.Sum256(sum[:]))
 		}
+		next := (siz + 1) / 2
+		mtr = append(mtr, make([][32]byte, next)...)
+		level, parents := mtr[j:j+siz], mtr[j+siz:]
+		sys.Parallel(next, 64, 128, func(from, to int) {
+			var buf [64]byte
+			for i := from; i < to; i++ {
+				copy(buf[:32], level[2*i][:])
+				copy(buf[32:], level[min(2*i+1, siz-1)][:])
+				sum := sha256.Sum256(buf[:])
+				parents[i] = sha256.Sum256(sum[:])
+			}
+		})
 		j += siz
 	}
 	res = mtr[len(mtr)-1][:]
