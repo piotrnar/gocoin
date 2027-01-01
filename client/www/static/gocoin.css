@@ -425,10 +425,11 @@ html[data-theme="dark"] .iconbtn .moon { display: none; }
 .kv .v b { font-weight: 600; }
 .kv .kv-full { grid-column: 1 / -1; }
 .sep { color: var(--text-3); padding: 0 6px; }
-.kv-wide4 { grid-template-columns: repeat(4, max-content 1fr); }
-@media (max-width: 900px) {
-	.kv-wide4 { grid-template-columns: max-content 1fr; }
-}
+/* several values in one row: when short of space, it breaks only between them */
+.kv .items { display: flex; flex-wrap: wrap; gap: 2px 20px; align-items: baseline; }
+.kv .items > * { white-space: nowrap; }
+.kv-row { display: flex; flex-wrap: wrap; gap: 6px 32px; align-items: baseline; }
+.kv-row .k { color: var(--text-2); white-space: nowrap; margin-right: 10px; }
 
 .stat-row {
 	display: flex;
